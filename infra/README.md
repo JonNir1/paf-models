@@ -145,6 +145,13 @@ sim --action-names batch:SubmitJob --resource-arns "$Q" --context-entries \
   ContextKeyName=aws:RequestTag/Owner,ContextKeyValues=agent,ContextKeyType=string \
   ContextKeyName=aws:TagKeys,ContextKeyValues=Project,Owner,ContextKeyType=stringList
 sim --action-names batch:SubmitJob --resource-arns "$Q"
+# A tagged SubmitJob also checks batch:TagResource on the queue, the job definition and the job:
+# expect allowed with the paf tags, implicitDeny without them.
+sim --action-names batch:TagResource --resource-arns "$Q" \
+  "arn:aws:batch:$REGION:$ACCOUNT_ID:job-definition/paf-job:1" --context-entries \
+  ContextKeyName=aws:RequestTag/Project,ContextKeyValues=paf,ContextKeyType=string \
+  ContextKeyName=aws:TagKeys,ContextKeyValues=Project,Owner,ContextKeyType=stringList
+sim --action-names batch:TagResource --resource-arns "$Q"
 
 aws lambda invoke --function-name paf-reaper /tmp/reaper.json && cat /tmp/reaper.json   # {"jobs": [], "instances": []}
 ```
