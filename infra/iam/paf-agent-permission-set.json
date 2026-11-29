@@ -20,7 +20,13 @@
       "Sid": "TagOwnJobsOnSubmit",
       "Effect": "Allow",
       "Action": "batch:TagResource",
-      "Resource": "arn:aws:batch:us-east-1:*:job/*",
+      "Resource": [
+        "arn:aws:batch:us-east-1:*:job/*",
+        "arn:aws:batch:us-east-1:*:job-queue/paf-spot",
+        "arn:aws:batch:us-east-1:*:job-queue/paf-ondemand",
+        "arn:aws:batch:us-east-1:*:job-definition/paf-job",
+        "arn:aws:batch:us-east-1:*:job-definition/paf-job:*"
+      ],
       "Condition": {
         "StringEquals": { "aws:RequestTag/Project": "paf" },
         "ForAllValues:StringEquals": { "aws:TagKeys": ["Project", "Owner", "PlanId", "Kind"] }

@@ -45,6 +45,10 @@ MAX_CONCURRENT_VCPU <- 64L    # spot
 ONDEMAND_MAX_VCPU   <- 16L
 MONTHLY_BUDGET_USD  <- 50
 COST_CACHE_HOURS    <- 6      # each Cost Explorer call costs USD 0.01
+# Billed instance time outside the job's own runtime: boot + image pull (~5 min,
+# smoke run 2026-11-28) and the idle tail before Batch scales in. Added per job,
+# so serial jobs that share an instance are slightly over-counted (conservative).
+INSTANCE_OVERHEAD_HOURS <- 0.1
 
 # --- Local state (gitignored) ------------------------------------------------
 PLAN_TTL_MINUTES <- 30

@@ -100,13 +100,19 @@ test_that("layout: jobs run in parallel up to the vCPU cap, then serially in wav
 test_that("cost estimate: wall = sum of wave maxima, cost = sum of hours x price, unknown falls back to timeout", {
   # Why: this arithmetic is what the user approves before money is spent.
   jobs <- data.frame(wall_hours = c(10, 6, 4), timeout_hours = c(24, 24, 12), price_hr = c(0.3, 0.3, 0.5))
-  est <- estimate_cost(jobs, list(1:2, 3L))
+  est <- estimate_cost(jobs, list(1:2, 3L), overhead_hours = 0)
   expect_equal(est$est_wall_hours, 10 + 4)
   expect_equal(est$est_cost_usd, 10 * 0.3 + 6 * 0.3 + 4 * 0.5)
   expect_equal(est$max_wall_hours, 24 + 12)
   expect_equal(est$max_cost_usd, 24 * 0.3 + 24 * 0.3 + 12 * 0.5)
 
-  unknown <- estimate_cost(transform(jobs, wall_hours = NA_real_), list(1:3))
+  # Instance start-up/idle is billed too (the smoke job ran 12 s inside ~5 min of instance time).
+  oh <- estimate_cost(jobs, list(1:2, 3L), overhead_hours = 0.1)
+  expect_equal(oh$est_wall_hours, 10.1 + 4.1)
+  expect_equal(oh$est_cost_usd, est$est_cost_usd + 0.1 * (0.3 + 0.3 + 0.5))
+  expect_equal(oh$max_cost_usd, est$max_cost_usd + 0.1 * (0.3 + 0.3 + 0.5))
+
+  unknown <- estimate_cost(transform(jobs, wall_hours = NA_real_), list(1:3), overhead_hours = 0)
   expect_true(is.na(unknown$est_cost_usd))
   expect_equal(unknown$max_cost_usd, est$max_cost_usd)
 
@@ -208,4 +214,59 @@ test_that("promote: latest date per model, sensitivity fits excluded unless aske
   expect_equal(res$status, c("exists", "promoted"))
   expect_equal(length(cp$calls()), 1L)
   expect_equal(unlist(cp$calls()[[1]]), c("s3://jon-nir/paf-models/results/fit/260101_m2.rds", "s3://jon-nir/paf-models/inputs/fit/260101_m2.rds"))
+})
+
+
+test_that("S3 keys: a listing strips the bucket-root prefix exactly once, so sync downloads the real object", {
+  # Why: the prefix was stripped as 'paf-models//', so every key kept it and sync/promote addressed
+  # s3://jon-nir/paf-models/paf-models/... (404 for sync, and promote silently found nothing).
+  expect_equal(s3_split()$prefix, "paf-models")
+  expect_equal(s3_split("results/smoke/")$prefix, "paf-models/results/smoke/")
+  seen <- NULL
+  local_mocks(aws_call = function(args, parse = TRUE) {
+    seen <<- args
+    list(Contents = list(list(Key = "paf-models/results/smoke/r.txt", Size = 9, LastModified = "t")))
+  })
+  ls <- aws_s3_ls("results/smoke/")
+  expect_equal(seen[match("--prefix", seen) + 1L], "paf-models/results/smoke/")
+  expect_equal(ls$key, "results/smoke/r.txt")
+
+  root <- withr::local_tempdir()
+  cp <- call_recorder()
+  local_mocks(aws_s3_cp = cp$fn)
+  res <- sync_results("smoke", root = root)
+  expect_equal(res$status, "downloaded")
+  expect_equal(unlist(cp$calls()[[1]])[[1]], "s3://jon-nir/paf-models/results/smoke/r.txt")
+  expect_match(unlist(cp$calls()[[1]])[[2]], "outputs/smoke/r\\.txt$")
+})
+
+
+test_that("CLI output: UTF-8 is forced for each call and restored after; non-Latin log text survives", {
+  # Why: on Windows the CLI printed in cp1252 and crashed on testthat's spinner glyphs in job logs.
+  withr::local_envvar(PYTHONUTF8 = NA, PYTHONIOENCODING = "cp1252")
+  during <- NULL
+  local_mocks(system2 = function(command, args, stdout, stderr) {
+    during <<- Sys.getenv(c("PYTHONUTF8", "PYTHONIOENCODING"))
+    '{"events": [{"message": "⠏ | 3 | io"}]}'
+  })
+  res <- aws_call(c("logs", "get-log-events"))
+  expect_equal(unname(during), c("1", "utf-8"))
+  expect_equal(res$events[[1]]$message, "⠏ | 3 | io")
+  expect_equal(Sys.getenv("PYTHONUTF8", unset = NA), NA_character_)
+  expect_equal(Sys.getenv("PYTHONIOENCODING"), "cp1252")
+})
+
+
+test_that("display: short runtimes in minutes, no negative zero cost, plan points to the shim", {
+  # Why: a 12 s job printed as '0.00 h', a tiny credit as '$-0.00', and the launch hint bypassed the hook's shim.
+  expect_equal(fmt_hours(0.0033), "0.2 min")
+  expect_equal(fmt_hours(2.5), "2.50 h")
+  expect_equal(fmt_hours(NA_real_), "unknown")
+  expect_equal(fmt_usd(-0.0001), "$0.00")
+  expect_equal(fmt_usd(1.234), "$1.23")
+
+  local_cloud_env()
+  block <- format_plan(plan_create(parse_plan_args("smoke"), now = T0))
+  expect_true(any(grepl("^Launch: +scripts/paf-aws\\.ps1 launch [0-9a-f]{10}$", block)))
+  expect_false(any(grepl("Rscript", block)))
 })
