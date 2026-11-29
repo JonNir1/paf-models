@@ -186,12 +186,14 @@ layout_jobs <- function(vcpus, cap) {
 #' @param jobs  data.frame: wall_hours (NA = unknown), timeout_hours, price_hr.
 #' @param waves Layout from layout_jobs().
 #' @return est_* are NA when any job's wall time is unknown; max_* use the timeouts.
-estimate_cost <- function(jobs, waves) {
+estimate_cost <- function(jobs, waves, overhead_hours = INSTANCE_OVERHEAD_HOURS) {
   wave_max <- function(x) vapply(waves, function(w) max(x[w]), numeric(1))
-  list(est_wall_hours = sum(wave_max(jobs$wall_hours)),
-       est_cost_usd   = sum(jobs$wall_hours * jobs$price_hr),
-       max_wall_hours = sum(wave_max(jobs$timeout_hours)),
-       max_cost_usd   = sum(jobs$timeout_hours * jobs$price_hr))
+  wall <- jobs$wall_hours + overhead_hours
+  cap <- jobs$timeout_hours + overhead_hours
+  list(est_wall_hours = sum(wave_max(wall)),
+       est_cost_usd   = sum(wall * jobs$price_hr),
+       max_wall_hours = sum(wave_max(cap)),
+       max_cost_usd   = sum(cap * jobs$price_hr))
 }
 
 
@@ -306,8 +308,19 @@ plan_load <- function(id, now = Sys.time()) {
 # Approval block
 # -----------------------------------------------------------------------------
 
-fmt_hours <- function(h) if (is.na(h)) "unknown" else sprintf("%.2f h", h)
-fmt_usd <- function(x) if (is.na(x)) "unknown" else sprintf("$%.2f", x)
+fmt_hours <- function(h) {
+  if (is.na(h)) return("unknown")
+  if (h < 1) return(sprintf("%.1f min", h * 60))
+  sprintf("%.2f h", h)
+}
+
+
+fmt_usd <- function(x) {
+  if (is.na(x)) return("unknown")
+  x <- round(x, 2)
+  if (x == 0) x <- 0   # drops the sign of a rounded tiny negative (Cost Explorer credits): no "$-0.00"
+  sprintf("$%.2f", x)
+}
 
 
 #' Human approval block for a plan (character vector of lines).
@@ -330,12 +343,13 @@ format_plan <- function(plan) {
     sprintf("Layout:      %s; %d instance(s)", layout, length(plan$jobs)),
     sprintf("Price:       %s", paste(sprintf("%s $%.3f/h", names(plan$prices), unlist(plan$prices)), collapse = ", ")),
     sprintf("Est. wall:   %s (worst case %s)", fmt_hours(or_default(est$est_wall_hours, NA_real_)), fmt_hours(est$max_wall_hours)),
-    sprintf("Est. cost:   %s (worst case %s), compute only", fmt_usd(or_default(est$est_cost_usd, NA_real_)), fmt_usd(est$max_cost_usd)),
+    sprintf("Est. cost:   %s (worst case %s), compute incl. %s instance start-up/idle per job",
+            fmt_usd(or_default(est$est_cost_usd, NA_real_)), fmt_usd(est$max_cost_usd), fmt_hours(INSTANCE_OVERHEAD_HOURS)),
     sprintf("Month-to-date: %s of %s budget; projected %s on %s -> %s", fmt_usd(bud$mtd_usd), fmt_usd(bud$budget_usd),
             fmt_usd(bud$projected_usd), bud$basis, if (isTRUE(bud$over)) "OVER BUDGET (launch refused)" else "within budget"),
     "Teardown:    Batch stops each job at its timeout; instances are released when the job ends; terminate any time with the terminate subcommand.",
     sprintf("Expires:     %s (%d min)", plan$expires_at, PLAN_TTL_MINUTES),
-    sprintf("Launch:      Rscript R/cloud/paf_aws.R launch %s", plan$id))
+    sprintf("Launch:      scripts/paf-aws.ps1 launch %s", plan$id))
 }
 
 

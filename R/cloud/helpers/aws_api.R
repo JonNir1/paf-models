@@ -44,6 +44,17 @@ is_sso_expired <- function(text) {
 }
 
 
+CLI_UTF8_ENV <- c(PYTHONUTF8 = "1", PYTHONIOENCODING = "utf-8")
+CLI_UTF8_ENV_NAMES <- names(CLI_UTF8_ENV)
+
+
+#' Put env vars back as they were (`old`: named, NA = was unset).
+restore_env <- function(old) {
+  for (n in names(old)) if (is.na(old[[n]])) Sys.unsetenv(n) else do.call(Sys.setenv, stats::setNames(list(old[[n]]), n))
+  invisible(NULL)
+}
+
+
 #' Quote one argument for system2 only if it needs it.
 quote_arg <- function(a) if (grepl("[^A-Za-z0-9._/:=,@+%-]", a)) shQuote(a) else a
 
@@ -57,10 +68,17 @@ aws_call <- function(args, parse = TRUE) {
   aws_guard_env()
   err_file <- tempfile("aws_err_")
   on.exit(unlink(err_file), add = TRUE)
+  # The CLI writes stdout in the console code page on Windows (cp1252) and crashes on any
+  # non-Latin character, e.g. testthat's spinner in job logs; force UTF-8 for this call.
+  old_enc <- Sys.getenv(CLI_UTF8_ENV_NAMES, unset = NA)
+  on.exit(restore_env(old_enc), add = TRUE)
+  do.call(Sys.setenv, as.list(CLI_UTF8_ENV))
   full <- c(args, "--profile", AWS_PROFILE_NAME, "--region", AWS_REGION, "--output", "json")
   out <- suppressWarnings(system2("aws", unname(vapply(full, quote_arg, character(1))),
                                   stdout = TRUE, stderr = err_file))
   status <- attr(out, "status")
+  out <- as.character(out)
+  Encoding(out) <- "UTF-8"
   if (!is.null(status) && status != 0L) {
     err <- paste(c(out, readLines(err_file, warn = FALSE)), collapse = "\n")
     if (is_sso_expired(err)) {
@@ -86,9 +104,10 @@ json_arg_file <- function(x) {
 }
 
 
+#' Bucket and object-key prefix of a project key (`key = ""`: the project root, no trailing "/").
 s3_split <- function(key = "") {
   parts <- strsplit(CLOUD_BUCKET_ROOT, "/", fixed = TRUE)[[1]]
-  list(bucket = parts[[1]], prefix = paste(c(parts[-1], key), collapse = "/"))
+  list(bucket = parts[[1]], prefix = paste(c(parts[-1], key[nzchar(key)]), collapse = "/"))
 }
 
 
@@ -178,7 +197,9 @@ aws_s3_ls <- function(key_prefix) {
   items <- res$Contents
   if (length(items) == 0L) return(data.frame(key = character(), size = numeric(), last_modified = character()))
   root <- paste0(s3_split()$prefix, "/")
-  data.frame(key = sub(paste0("^", root), "", vapply(items, function(i) i$Key, character(1))),
+  keys <- vapply(items, function(i) i$Key, character(1))
+  keys <- ifelse(startsWith(keys, root), substring(keys, nchar(root) + 1L), keys)
+  data.frame(key = keys,
              size = vapply(items, function(i) as.numeric(i$Size), numeric(1)),
              last_modified = vapply(items, function(i) i$LastModified, character(1)),
              stringsAsFactors = FALSE)

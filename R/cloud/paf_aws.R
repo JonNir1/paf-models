@@ -58,7 +58,8 @@ record_finished <- function(jobs) {
     price <- recorded_price(plan_id, kind)
     ledger_append("finished", plan_id, list(job_id = j$jobId, kind = kind, status = j$status,
                                             runtime_hours = round(hours, 4),
-                                            est_actual_cost_usd = round(hours * price, 4)))
+                                            overhead_hours = INSTANCE_OVERHEAD_HOURS,
+                                            est_actual_cost_usd = round((hours + INSTANCE_OVERHEAD_HOURS) * price, 4)))
   }
 }
 
@@ -67,7 +68,7 @@ print_jobs <- function(jobs) {
   for (j in jobs) {
     hours <- if (!is.null(j$startedAt)) ((or_default(j$stoppedAt, as.numeric(Sys.time()) * 1000)) - j$startedAt) / 3.6e6 else NA_real_
     say(sprintf("%s  %-10s %-28s %s", j$jobId, j$status, j$jobName,
-                if (is.na(hours)) "" else sprintf("%.2f h", hours)))
+                if (is.na(hours)) "" else fmt_hours(hours)))
     if (!is.null(j$statusReason)) say("    ", substr(redact_aws_text(j$statusReason), 1L, 200L))
   }
 }
@@ -90,7 +91,7 @@ cmd_launch <- function(args) {
   ids <- plan_launch(args[[1]])
   say(sprintf("Launched %d job(s) for plan %s:", length(ids), args[[1]]))
   for (id in ids) say("  ", id)
-  say("Check progress with: status ", args[[1]])
+  say("Check progress with: scripts/paf-aws.ps1 status ", args[[1]])
 }
 
 
