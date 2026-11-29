@@ -1,0 +1,16 @@
+{
+  "paf-aws-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File ./hooks/paf-aws-gate.ps1",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

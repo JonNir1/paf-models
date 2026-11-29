@@ -2,7 +2,7 @@
 # Runs from the repo root (the parent of this scripts/ folder) with the user's R library.
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$env:R_LIBS_USER = "C:\Users\nirjo\R_library\4.5"
+if (-not $env:R_LIBS_USER) { $env:R_LIBS_USER = Join-Path $HOME "R_library\4.5" }
 $env:PAF_REPO_ROOT = $root
 Push-Location $root
 try {
