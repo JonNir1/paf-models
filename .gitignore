@@ -31,22 +31,36 @@ paf-models.Rproj
 .idea/
 .vscode/
 
-##### Claude Code (local tooling) #####
-# Ignore everything under .claude/ EXCEPT the project's curated, project-authored
-# tooling, which is shared for reproducibility (git add it explicitly):
-#   - .claude/agents/                    (the Coder/Tester/Reviewer subagents)
-#   - .claude/skills/code-test-review-loop/   (the project-authored orchestration skill)
-# Worktrees are machine-specific full repo copies; vendored/installed skills
-# (e.g. posit-dev) are reinstallable via `npx skills add` and not committed.
+##### Agent harnesses & local tooling #####
+# Local git worktrees and optional machine-local rule overrides (e.g. CLAUDE.local.md, GEMINI.local.md)
+.worktrees/
+*.local.md
+
+# Shared agent specs, references, and hooks under .agents/ are tracked;
+# third-party skills installed via `npx skills` (from skills-lock.json) stay machine-local.
+.agents/*
+!.agents/hooks/
+!.agents/hooks.json
+!.agents/plugins.json
+!.agents/references/
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/code-test-review-loop/
+
+# Claude Code adapters (thin wrappers + project hook config) are tracked;
+# worktrees, settings.local.json, and third-party skill junctions stay local.
 .claude/*
 !.claude/agents/
+!.claude/settings.json
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/code-test-review-loop/
 
-# Skills CLI store (`npx skills`): the real content that .claude/skills/ symlinks
-# into. Machine-local; reconstructable from skills-lock.json (which IS tracked).
-.agents/
+# Gemini / Antigravity workspace plugin adapter is tracked; any other .gemini/ state stays local.
+.gemini/*
+!.gemini/plugins/
+.gemini/plugins/*
+!.gemini/plugins/paf-dev/
 
 ##### Misc local artifacts #####
 __pycache__/
