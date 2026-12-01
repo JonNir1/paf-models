@@ -89,13 +89,9 @@ When adding a new pipeline, test logic at L1 (call EMC2 only through `R/helpers/
 - **Latest-version lookup**: `R/eval/helpers/io.R` `load_model()` parses the `YYMMDD_` prefix and always returns the most recent `.rds` for a given model name. `latest_dated_file()` stops with "Ambiguous latest file" if several files share the latest date, rather than picking by directory order.
 - **Eval knobs, caching, version stamps & CLI exit codes**: `MODEL_NAMES`, `MODEL_EXCLUDE_PATTERN`, and `BF_DIR`/`GOF_DIR`/`LOO_DIR` are pre-settable before `source()`ing eval drivers; `eval_cache_fresh()` invalidates on mtime, model set, thresholds, or `EMC2`/`loo` versions; `stamp_emc2_version()` preserves `emc2_version_history` across `run_emc()`; all `fit_*_cloud.R` CLIs exit status 1 on error and validate `--resume` objects up front (full contracts in `.agents/references/pipeline-details.md`).
 
-## Analysis workflow
+## Analysis conventions
 
-The new analysis (new model family) is being set up; the step-by-step plan is a **skeleton** in `README.md` ("Analysis plan") pending the new model specs. Steps marked `X.9` are **stop-and-review checkpoints**: surface diagnostics and prompt a discussion (PI where noted) rather than auto-proceeding. Do not pre-decide outcomes at these checkpoints.
-
-The **completed** `model1`–`model5` analysis (through step 4.9: convergence, recovery, GoF, PPC) is archived on branch `analysis1` (tag `analysis1-v1.0`); consult it for the prior 16-step plan and findings.
-
-**Baseline tags**: `analysis1-v1.0` marks the archived model1-5 world; `unified-pipeline-v1.0` marks the earlier unified-pipeline `main` baseline (the first state with the unified pipeline CI-green across all tiers (L1 + L2 build/recovery + L3 smoke A/B/C/D) on real EMC2); **`v1.2`** marks the current `main` baseline, the clean-slate generic pipeline (no model definitions, generic eval knobs), CI-green on all tiers on 2026-11-24. Revert/branch from any of them with `git switch -c <name> <tag>`.
+Each analysis lives on its own branch, with its step-by-step plan in that branch's `README.md` ("Analysis plan"). Analysis branches, baseline tags and the `X.9` stop-and-review checkpoints are in `WORKFLOW.md`.
 
 **Asymmetric convergence target** (production default, encoded in `default_convergence_criteria()` reading `R/config.R`):
 
