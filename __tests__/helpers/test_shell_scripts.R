@@ -9,9 +9,9 @@ library(testthat)
 
 ROOT <- Sys.getenv("PAF_REPO_ROOT", unset = getwd())
 
-git_out <- function(args) {
+git_out <- function(args, root = ROOT) {
   out <- tryCatch(
-    suppressWarnings(system2("git", c("-C", shQuote(ROOT), args), stdout = TRUE, stderr = FALSE)),
+    suppressWarnings(system2("git", c(if (!is.null(root)) c("-C", shQuote(root)), args), stdout = TRUE, stderr = FALSE)),
     error = function(e) NULL
   )
   if (!is.null(attr(out, "status"))) return(NULL)
@@ -41,11 +41,14 @@ test_that("every tracked *.sh, including each batch_entrypoint.sh dispatch targe
                            paste(setdiff(targets, names(modes)[modes == "100755"]), collapse = ", ")))
 })
 
-test_that("no tracked *.sh blob has CRLF line endings", {
-  paths <- names(tracked_sh_modes())
-  has_crlf <- vapply(paths, function(p) {
-    blob <- git_out(c("show", shQuote(paste0(":", p))))
-    any(grepl("\r", blob, fixed = TRUE))
-  }, logical(1))
-  expect_identical(paths[has_crlf], character(0))
+# `git ls-files --eol` lines look like "i/lf    w/crlf  attr/    <TAB>path"; i/ is the index side.
+crlf_paths <- function(root) {
+  lines <- git_out(c("-C", shQuote(root), "ls-files", "--eol", "--", shQuote("*.sh")), root = NULL)
+  if (is.null(lines) || length(lines) == 0) skip("git unavailable or not a git checkout")
+  index_eol <- sub("^i/(\\S+).*$", "\\1", lines)
+  sub("^[^\t]*\t", "", lines)[index_eol %in% c("crlf", "mixed")]
+}
+
+test_that("no tracked *.sh has CRLF (or mixed) line endings in the index", {
+  expect_identical(crlf_paths(ROOT), character(0))
 })
