@@ -51,6 +51,7 @@ When adding a new pipeline, test logic at L1 (call EMC2 only through `R/helpers/
 ## Agent tooling (harness- and model-agnostic)
 
 - **Shared single source of truth (`.agents/skills/code-test-review-loop/`)**: `SPEC.md` (looped Coder → Tester → Reviewer orchestration, shared working tree, persistent open-issues ledger, iteration cap) and `agents/{coder,tester,reviewer}.md` (EMC2-fluent role prompts, no hardcoded model pins).
+- **Branches and worktrees**: `WORKFLOW.md`. In short: the orchestrator works on its own branch cut from the analysis branch, step sessions branch from the orchestrator branch, subagents share their session's worktree, and only `main` and the analysis branches are ever pushed (on the user's OK); agent branches are never pushed or opened as pull requests.
 - **Harness adapters**: `.claude/` (`agents/*.md`, `skills/code-test-review-loop/SKILL.md`, `settings.json`) and `.gemini/plugins/paf-dev/` (mounted via `.agents/plugins.json`) supply harness-specific frontmatter and tool wiring.
 - **Third-party R skills**: `r-package-development` and `testing-r-packages` are locked in `skills-lock.json` and installed locally under `.agents/skills/` (gitignored; reinstallable via `npx skills experimental_install`).
 

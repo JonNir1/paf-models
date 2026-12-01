@@ -1,0 +1,61 @@
+# Branch and worktree workflow
+
+How code moves between `main`, an analysis branch and the agents' worktrees. It applies to every agent and
+harness (one orchestrator session, step sessions and subagents).
+
+## Branches
+
+| Branch | Holds | Updated by | On `origin` |
+|---|---|---|---|
+| `main` | the generic pipeline (no model definitions) | merges of short-lived branches cut from `main` | yes, on the user's OK |
+| analysis branch (`analysis2`, ...) | one analysis: its models, priors, plan, cookbook, briefs | fast-forwards from the orchestrator branch | yes, on the user's OK |
+| orchestrator branch (`claude/analysis2-orchestrator`, ...) | the orchestrator session's work | the orchestrator session | **never** |
+| step and subagent branches | one step session's or one subagent's work | that session or subagent | **never** |
+
+Each branch sits on top of its parent: the step and subagent branches on top of the orchestrator branch, the
+orchestrator branch on top of the analysis branch, and the analysis branch on top of (or ahead of) `main`.
+
+## Rules
+
+1. **Generic changes go to `main` first**, on a branch cut from `main` and merged into local `main`. They
+   then reach the analysis branch through the orchestrator (rule 5). Analysis-only code never goes to `main`.
+2. **The orchestrator works in its own worktree**, on a branch cut from the analysis branch, never with the
+   analysis branch itself checked out. Git allows a branch in one worktree only, so this keeps the analysis
+   branch free, and it keeps unfinished work out of the code that cloud jobs run.
+3. **Step sessions branch from the orchestrator branch**, not from the analysis branch. A harness that
+   creates the worktree must be given the orchestrator branch as its base. The orchestrator merges a step
+   branch back into its own branch when the step's work is done.
+4. **Subagents share their session's worktree.** In the code-test-review loop the Coder and Tester write in
+   turn and the Reviewer only reads, so they need no worktree of their own. Give a subagent its own worktree
+   (cut from its session's branch, merged back into it) only when two writers run in parallel on separate
+   files.
+5. **Updating the analysis branch.** In the orchestrator worktree, first `git merge main` if `main` moved,
+   then fast-forward the analysis branch to the orchestrator branch with `git fetch . HEAD:<analysis>`. That
+   command refuses anything but a fast-forward, so the analysis branch never needs to be checked out.
+6. **Remote.** Only `main` and the analysis branches are pushed, and only on the user's explicit OK, each
+   time. Orchestrator, step and subagent branches are never pushed and never opened as pull requests.
+   Cloud jobs run `origin/<analysis>` at a pinned commit, so anything a job needs must be on the analysis
+   branch and pushed before the job is planned.
+7. **No history rewrites** of a pushed branch: no rebase, no force-push. Bring `main` in with a merge.
+8. **Data and outputs** live in the main checkout. Run local eval from there with `PAF_REPO_ROOT` pointing
+   at the worktree whose code you want (AGENTS.md, "Run from the repo root").
+9. **Cleanup.** Once a step or subagent branch is merged, delete the branch (`git branch -d`) and, with the
+   user's OK, its worktree.
+
+## Commands
+
+```powershell
+# Orchestrator worktree, cut from the analysis branch
+git worktree add .claude/worktrees/<name> -b claude/<analysis>-orchestrator <analysis>
+
+# Step session worktree, cut from the orchestrator branch
+git worktree add .claude/worktrees/<step-name> -b claude/<step-name> claude/<analysis>-orchestrator
+
+# In the orchestrator worktree: take a finished step, bring in main, update the analysis branch
+git merge --no-ff claude/<step-name>
+git merge main
+git fetch . HEAD:<analysis>
+
+# Push, only on the user's OK
+git push origin main <analysis>
+```
