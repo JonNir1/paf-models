@@ -46,6 +46,21 @@ orchestrator branch on top of the analysis branch, and the analysis branch on to
 10. **Cleanup.** Once a step or subagent branch is merged, delete the branch (`git branch -d`) and, with the
    user's OK, its worktree.
 
+## Analyses, checkpoints and tags
+
+- **One branch per analysis**, cut from `main` (`analysis2`, ...). Its step-by-step plan is in that branch's
+  `README.md` ("Analysis plan"); `main`'s README holds only a skeleton.
+- **`X.9` steps are stop-and-review checkpoints.** Surface the diagnostics and prompt a discussion (with the
+  PI where the plan says so) instead of proceeding. Do not pre-decide the outcome, and do not start the next
+  step until the user signs the checkpoint off.
+- **Archived analysis:** the completed `model1` to `model5` analysis (through step 4.9: convergence,
+  recovery, GoF, PPC) is on branch `analysis1` (tag `analysis1-v1.0`). Consult it for its 16-step plan and
+  findings.
+- **Baseline tags:** `analysis1-v1.0` marks the archived model1-5 world; `unified-pipeline-v1.0` marks the
+  earlier unified-pipeline `main` (the first state CI-green on all tiers on real EMC2); `v1.2` marks the
+  clean-slate generic `main` (no model definitions, generic eval knobs), CI-green on all tiers on
+  2026-11-24. Branch from any of them with `git switch -c <name> <tag>`.
+
 ## Commands
 
 ```powershell
