@@ -6,11 +6,17 @@ This file covers how an agent runs each step on AWS Batch through the wrapper.
 
 ## Rules for every step session
 
-- **Code and checkouts.** Work in a worktree cut from `analysis2`. Jobs run the code of `origin/analysis2`
-  at a pinned commit (`--ref analysis2`), so anything a job needs must be pushed first (only on the
-  user's OK). Data and outputs live in the main checkout
+- **Branches and worktrees** (`WORKFLOW.md`). Work in a worktree on a branch cut from the orchestrator
+  branch `claude/analysis2-orchestrator`, never from `analysis2` itself, and never with `analysis2` checked
+  out. When the step's code is done, the orchestrator merges your branch into its own and fast-forwards
+  `analysis2`. Subagents share your worktree unless two of them write in parallel on separate files. Never
+  push your branch and never open a pull request; only `main` and `analysis2` go to `origin`, and only on
+  the user's OK.
+- **Code the jobs run.** Jobs run `origin/analysis2` at a pinned commit (`--ref analysis2`), so anything a
+  job needs must reach `analysis2` through the orchestrator and be pushed before you plan the job.
+- **Data and outputs** live in the main checkout
   `C:\Users\nirjo\Documents\University\PhD\Projects\paf-models`: run local eval with that as the cwd and
-  `PAF_REPO_ROOT` pointing at your analysis2 worktree (CLAUDE.md, "Gotchas"), for example
+  `PAF_REPO_ROOT` pointing at your worktree (AGENTS.md, "Run from the repo root"), for example
   `cd <main checkout>; $env:PAF_REPO_ROOT = '<your worktree>'; $env:R_LIBS_USER = 'C:\Users\nirjo\R_library\4.5'; Rscript -e "source(file.path(Sys.getenv('PAF_REPO_ROOT'), 'R/eval/convergence.R'))"`.
 - **Cloud access** only through `scripts/paf-aws.ps1`. Start with `whoami`; if the SSO session has
   expired, ask the user to run `aws sso login --profile paf-agent` (never run it yourself).
