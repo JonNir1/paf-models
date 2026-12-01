@@ -18,7 +18,7 @@ orchestrator branch on top of the analysis branch, and the analysis branch on to
 ## Rules
 
 1. **Generic changes go to `main` first**, on a branch cut from `main` and merged into local `main`. They
-   then reach the analysis branch through the orchestrator (rule 5). Analysis-only code never goes to `main`.
+   then reach the analysis branch through the orchestrator (rule 6). Analysis-only code never goes to `main`.
 2. **The orchestrator works in its own worktree**, on a branch cut from the analysis branch, never with the
    analysis branch itself checked out. Git allows a branch in one worktree only, so this keeps the analysis
    branch free, and it keeps unfinished work out of the code that cloud jobs run.
@@ -29,17 +29,21 @@ orchestrator branch on top of the analysis branch, and the analysis branch on to
    turn and the Reviewer only reads, so they need no worktree of their own. Give a subagent its own worktree
    (cut from its session's branch, merged back into it) only when two writers run in parallel on separate
    files.
-5. **Updating the analysis branch.** In the orchestrator worktree, first `git merge main` if `main` moved,
+5. **Small, atomic commits.** One logical unit per commit (one module or function together with its
+   tests), standalone where possible; never bundle several modules into one commit. Commit freely on your
+   own branch; the session that owns the worktree commits, not its subagents. Merge into the parent branch
+   when a unit of progress is done (a feature finished, a step's code ready), not after every commit.
+6. **Updating the analysis branch.** In the orchestrator worktree, first `git merge main` if `main` moved,
    then fast-forward the analysis branch to the orchestrator branch with `git fetch . HEAD:<analysis>`. That
    command refuses anything but a fast-forward, so the analysis branch never needs to be checked out.
-6. **Remote.** Only `main` and the analysis branches are pushed, and only on the user's explicit OK, each
+7. **Remote.** Only `main` and the analysis branches are pushed, and only on the user's explicit OK, each
    time. Orchestrator, step and subagent branches are never pushed and never opened as pull requests.
    Cloud jobs run `origin/<analysis>` at a pinned commit, so anything a job needs must be on the analysis
    branch and pushed before the job is planned.
-7. **No history rewrites** of a pushed branch: no rebase, no force-push. Bring `main` in with a merge.
-8. **Data and outputs** live in the main checkout. Run local eval from there with `PAF_REPO_ROOT` pointing
+8. **No history rewrites** of a pushed branch: no rebase, no force-push. Bring `main` in with a merge.
+9. **Data and outputs** live in the main checkout. Run local eval from there with `PAF_REPO_ROOT` pointing
    at the worktree whose code you want (AGENTS.md, "Run from the repo root").
-9. **Cleanup.** Once a step or subagent branch is merged, delete the branch (`git branch -d`) and, with the
+10. **Cleanup.** Once a step or subagent branch is merged, delete the branch (`git branch -d`) and, with the
    user's OK, its worktree.
 
 ## Commands
