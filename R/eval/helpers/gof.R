@@ -15,7 +15,7 @@
 #' NOTE: both functions call EMC2 unexported internals (:::).  If EMC2 changes
 #' its internal API in a future release, this file must be updated.
 #' A feature request for a native per-trial LL export has been filed at the
-#' EMC2 GitHub (see spawned task in this Claude session).
+#' EMC2 GitHub repository.
 #'
 #' Source chain: gof.R -> utils.R, emc2_api.R  (callers load EMC2 + loo; no library() here)
 #'

@@ -1,0 +1,6 @@
+{
+  "name": "paf-dev",
+  "displayName": "PAF Modeling Dev Kit",
+  "version": "1.0.0",
+  "description": "Subagents (coder, tester, reviewer) and looped code-test-review workflow for the PAF/EMC2 R pipeline."
+}
