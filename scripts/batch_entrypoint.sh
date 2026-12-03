@@ -15,8 +15,8 @@
 #   PAF_RUN_ID       informational (logged)
 #
 # Dispatch:
-#   fit      -> run_fit.sh --model-script $PAF_ARGS
-#   resume   -> run_fit.sh --resume $PAF_ARGS
+#   fit      -> run_fit.sh --model-script $PAF_ARGS   (a leading --model-script in PAF_ARGS is accepted)
+#   resume   -> run_fit.sh --resume $PAF_ARGS         (a leading --resume in PAF_ARGS is accepted)
 #   recovery -> run_recovery.sh $PAF_ARGS
 #   bf       -> run_bf.sh $PAF_ARGS
 #   ppc      -> run_ppc.sh $PAF_ARGS
@@ -125,10 +125,12 @@ rds_model_name() {
 # checkpoint dated on or after its input, never back to an older fit. --suffix is
 # dropped on that path: the checkpoint name already carries it.
 run_fit_kind() {
-  local first="${ARGS[0]}" attempt="${AWS_BATCH_JOB_ATTEMPT:-1}"
-  local rest=("${ARGS[@]:1}")
   local fresh_flag="--model-script"
   [ "$PAF_KIND" = "resume" ] && fresh_flag="--resume"
+  [ "${ARGS[0]}" = "$fresh_flag" ] && ARGS=("${ARGS[@]:1}")
+  [ "${#ARGS[@]}" -ge 1 ] || die "PAF_ARGS has no path after $fresh_flag for kind '$PAF_KIND'"
+  local first="${ARGS[0]}" attempt="${AWS_BATCH_JOB_ATTEMPT:-1}"
+  local rest=("${ARGS[@]:1}")
 
   if [[ "$attempt" =~ ^[0-9]+$ ]] && (( attempt > 1 )); then
     local suffix="" kept=() i
