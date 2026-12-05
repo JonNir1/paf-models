@@ -256,8 +256,8 @@ reported. Priors are directional and hand-set (`PT_INTERCEPT_MU`/`SD`, `PT_PRIOR
 |------|-------------|-------|--------|
 | 0 | **Prior predictive check** per model (`R/eval/prior_predictive.R`) | local | done 2026-11-25 (3 runs) |
 | 0.9 | **STOP**: confirm the prior table | | done 2026-11-25: SDs halved, `t0` mean updated |
-| 1 | **Fit** the 8 models to convergence (`$mu`: Rhat < 1.05, ESS > 500; `$alpha`: Rhat < 1.1, ESS > 400) | cloud | |
-| 1.9 | *Sanity check*: flag severe non-convergence | local | |
+| 1 | **Fit** the 8 models to convergence (`$mu`: Rhat < 1.05, ESS > 500; `$alpha`: Rhat < 1.1, ESS > 400) | cloud | done 2026-12-05: all 8 converged (pt_vAB after a resume), about $11.40 |
+| 1.9 | *Sanity check*: flag severe non-convergence | local | done 2026-12-05: none severe; borderline pt_vAB `A_PrevTar` (mu Rhat 1.046, slow same-direction drift), pt_AB mu ESS 515, pt_v alpha ESS 405; `v_PrevTar` and `B_PrevTar` trade off (r = 0.73-0.78), with `B_PrevTar` > 0 when `v` is in the model: test in step 2 |
 | 2 | **Parameter recovery** from each fit's posterior, simulations truncated to the RT window; includes the truncation bias on `B`, `A`, `t0` and the PrevTar effects | cloud + local | |
 | 2.9 | **STOP *(PI)***: is the `B` locus recoverable; is the truncation bias material (then a custom truncated likelihood); simulation count for step 3 | | |
 | 3 | **Model recovery** 8 x 8 with BF selection (`R/eval/model_recovery.R`) | cloud + local | |
