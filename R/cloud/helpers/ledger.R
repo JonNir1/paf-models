@@ -18,6 +18,19 @@ LEDGER_EVENTS <- c("planned", "launched", "terminated", "finished", "promote_rep
 utc_stamp <- function(time = Sys.time()) format(time, "%Y%m%dT%H%M%SZ", tz = "UTC")
 
 
+LEDGER_SEQ <- new.env()
+LEDGER_SEQ$n <- 0L
+
+
+#' S3 mirror key of an event: unique within a second (job id or file name + a per-process counter).
+ledger_key <- function(now, plan_id, event, data = list()) {
+  what <- gsub("[^A-Za-z0-9._-]", "_", as.character(c(data$job_id, data$file, "")[[1]]))
+  LEDGER_SEQ$n <- LEDGER_SEQ$n + 1L
+  sprintf("ledger/%s/%s_%s_%s%s_%03d.json", format(now, "%Y-%m", tz = "UTC"), utc_stamp(now), plan_id, event,
+          if (nzchar(what)) paste0("_", what) else "", LEDGER_SEQ$n %% 1000L)
+}
+
+
 #' Append one event to the local ledger and mirror it to S3.
 #'
 #' A failed S3 mirror is a warning, never an error (the local line is the record).
@@ -31,7 +44,7 @@ ledger_append <- function(event, plan_id, data = list(), ledger_path = CLOUD_LED
   dir.create(dirname(ledger_path), recursive = TRUE, showWarnings = FALSE)
   cat(line, "\n", file = ledger_path, sep = "", append = TRUE)
   if (mirror) {
-    key <- sprintf("ledger/%s/%s_%s_%s.json", format(now, "%Y-%m", tz = "UTC"), utc_stamp(now), plan_id, event)
+    key <- ledger_key(now, plan_id, event, data)
     tmp <- tempfile("ledger_", fileext = ".json")
     on.exit(unlink(tmp), add = TRUE)
     writeLines(line, tmp)

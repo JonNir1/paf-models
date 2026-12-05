@@ -195,7 +195,10 @@ test_that("ledger: events mirror to a dated S3 key; only successful runs feed th
   expect_true(is.na(ledger_median_hours("bf")))
   expect_equal(wall_hours_for("fit"), 4)
   expect_equal(wall_hours_for("smoke"), 0.25)   # configured value wins over the ledger
-  expect_match(s3$calls()[[1]][[2]], "^s3://jon-nir/paf-models/ledger/[0-9]{4}-[0-9]{2}/[0-9]{8}T[0-9]{6}Z_p1_finished\\.json$")
+  expect_match(s3$calls()[[1]][[2]], "^s3://jon-nir/paf-models/ledger/[0-9]{4}-[0-9]{2}/[0-9]{8}T[0-9]{6}Z_p1_finished_j2_[0-9]{3}\\.json$")
+  # Same second, same event, different job: the mirror keys must not collide (they used to overwrite each other).
+  keys <- vapply(s3$calls(), function(cl) cl[[2]], "")
+  expect_equal(length(unique(keys)), length(keys))
 })
 
 
