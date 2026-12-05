@@ -2,7 +2,8 @@
 #' Append-only ledger of cloud job events, kept locally (.paf-aws/ledger.jsonl)
 #' and mirrored to S3 (ledger/<YYYY-MM>/<UTC ts>_<planid>_<event>.json).
 #'
-#' Events: planned, launched, terminated, finished (actual runtime + est. cost).
+#' Events: planned, launched, terminated, finished (actual runtime + est. cost over all attempts),
+#' promote_replaced (an inputs/fit/ copy overwritten by a strictly newer results/fit/ object).
 #' Finished-job runtimes feed the wall-time estimate of later plans.
 #'
 #' Source chain: ledger.R -> aws_api.R
@@ -11,7 +12,7 @@
 source(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), "R", "utils.R"))
 source_root("R/cloud/helpers/aws_api.R")
 
-LEDGER_EVENTS <- c("planned", "launched", "terminated", "finished")
+LEDGER_EVENTS <- c("planned", "launched", "terminated", "finished", "promote_replaced")
 
 
 utc_stamp <- function(time = Sys.time()) format(time, "%Y%m%dT%H%M%SZ", tz = "UTC")

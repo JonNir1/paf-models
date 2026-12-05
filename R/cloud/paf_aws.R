@@ -11,7 +11,8 @@
 #'   terminate <job-id|plan-id>
 #'   cost                                     month-to-date vs budget
 #'   sync <kind>                              S3 results -> main checkout outputs/
-#'   promote [--include-sensitivity]          results/fit -> inputs/fit (latest per model)
+#'   promote [--include-sensitivity]          results/fit -> inputs/fit (latest per model); replaces a
+#'                                            same-name inputs/fit copy only if the source is strictly newer
 #'
 #' Credentials come only from the SSO profile `paf-agent`; if the session has
 #' expired the user must run `aws sso login --profile paf-agent` themselves.
@@ -215,8 +216,16 @@ cmd_sync <- function(args) {
 cmd_promote <- function(args) {
   aws_assert_role()
   res <- promote_fits(include_sensitivity = "--include-sensitivity" %in% args)
-  say(sprintf("%d promoted, %d already in inputs/fit/ (never overwritten).", sum(res$status == "promoted"), sum(res$status == "exists")))
-  for (i in seq_len(nrow(res))) say(sprintf("  %-9s %s", res$status[[i]], res$file[[i]]))
+  say(sprintf("%d promoted, %d replaced (stale same-name copy, source strictly newer), %d kept (inputs/fit/ copy not older).",
+              sum(res$status == "promoted"), sum(res$status == "replaced"), sum(res$status == "exists")))
+  for (i in seq_len(nrow(res))) {
+    say(sprintf("  %-9s %s", res$status[[i]], res$file[[i]]))
+    if (res$status[[i]] != "replaced") next
+    say(sprintf("            replaced inputs/fit/%s (modified %s) with results/fit/ copy (modified %s)",
+                res$file[[i]], res$dst_modified[[i]], res$src_modified[[i]]))
+    ledger_append("promote_replaced", "promote", list(file = res$file[[i]], old_modified = res$dst_modified[[i]],
+                                                      new_modified = res$src_modified[[i]]))
+  }
 }
 
 

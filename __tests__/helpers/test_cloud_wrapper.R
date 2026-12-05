@@ -257,14 +257,36 @@ test_that("promote: latest date per model, sensitivity fits excluded unless aske
                c("260301_m1.rds", "260101_m2.rds", "260401_m2_sd2.rds"))
   expect_error(select_latest_per_model(c("260301_m1.rds", "260301_m1_extended.rds")), "Ambiguous")
 
-  ls_df <- function(k) data.frame(key = k, size = 1, last_modified = "x")
+  ls_df <- function(k, t = "2026-12-01T10:00:00+00:00") data.frame(key = k, size = 1, last_modified = t)
   cp <- call_recorder()
   local_mocks(aws_s3_ls = function(prefix) if (prefix == "results/fit/") ls_df(paste0("results/fit/", keys)) else ls_df("inputs/fit/260301_m1.rds"),
               aws_s3_cp = cp$fn)
   res <- promote_fits()
-  expect_equal(res$status, c("exists", "promoted"))
+  expect_equal(res$status, c("exists", "promoted"))   # same LastModified is not "strictly newer"
   expect_equal(length(cp$calls()), 1L)
   expect_equal(unlist(cp$calls()[[1]]), c("s3://jon-nir/paf-models/results/fit/260101_m2.rds", "s3://jon-nir/paf-models/inputs/fit/260101_m2.rds"))
+})
+
+
+test_that("promote: a stale same-name inputs copy is replaced only when the results object is strictly newer", {
+  # Why: a spot retry checkpoints to inputs/fit/<same name>; the newer results file must win, an older one never may.
+  s3 <- local_cloud_env()
+  ls_df <- function(k, t) data.frame(key = k, size = 1, last_modified = t)
+  listing <- function(src_time) function(prefix) {
+    if (prefix == "results/fit/") ls_df("results/fit/260301_m1.rds", src_time) else ls_df("inputs/fit/260301_m1.rds", "2026-12-01T10:00:00+00:00")
+  }
+  local_mocks(aws_s3_ls = listing("2026-12-02T09:30:00.000Z"))
+  res <- promote_fits()
+  expect_equal(res$status, "replaced")
+  out <- utils::capture.output(cmd_promote(character(0)))
+  expect_true(any(grepl("replaced inputs/fit/260301_m1.rds", out, fixed = TRUE)))
+  ev <- Filter(function(r) identical(r$event, "promote_replaced"), ledger_read())
+  expect_equal(ev[[1]]$file, "260301_m1.rds")
+
+  local_mocks(aws_s3_ls = listing("2026-11-30T09:30:00+00:00"))
+  expect_equal(promote_fits()$status, "exists")
+  local_mocks(aws_s3_ls = listing("garbage"))
+  expect_equal(promote_fits()$status, "exists")
 })
 
 

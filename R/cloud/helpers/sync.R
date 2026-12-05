@@ -5,7 +5,9 @@
 #'   promote_fits()      : latest-dated results/fit/YYMMDD_<model>.rds per model
 #'                         -> inputs/fit/ (the resume/recovery/ppc/bf inputs)
 #'
-#' Neither ever overwrites an existing file; both skip it and say so.
+#' sync never overwrites an existing file. promote replaces an existing
+#' inputs/fit/ copy only when the results/fit/ object is strictly newer (a spot
+#' retry checkpoints to inputs/fit/<same name>); otherwise it keeps it and says so.
 #'
 #' Source chain: sync.R -> aws_api.R
 #' =============================================================================
@@ -94,22 +96,44 @@ select_latest_per_model <- function(keys, include_sensitivity = FALSE) {
 }
 
 
+#' S3 `LastModified` text (e.g. "2026-12-03T10:00:00+00:00" or "...Z") as POSIXct; NA if unparsable.
+parse_s3_time <- function(x) {
+  x <- sub("Z$", "+0000", sub("([+-][0-9]{2}):([0-9]{2})$", "\\1\\2", sub("\\.[0-9]+", "", x)))
+  as.POSIXct(x, format = "%Y-%m-%dT%H:%M:%S%z", tz = "UTC")
+}
+
+
 #' Copy the latest fit per model from results/fit/ to inputs/fit/ inside the bucket.
-#' @return data.frame(file, status) with status "promoted" or "exists".
+#'
+#' An existing inputs/fit/ copy is replaced only if the results/fit/ object is strictly
+#' newer (S3 LastModified); an equal, older or unparsable time keeps it.
+#' @return data.frame(file, status, src_modified, dst_modified): status "promoted",
+#'   "replaced" (stale same-name copy overwritten) or "exists" (kept); the times are NA unless replaced.
 promote_fits <- function(include_sensitivity = FALSE) {
   results <- aws_s3_ls("results/fit/")
   flat <- sub("^results/fit/", "", results$key)
-  flat <- flat[nzchar(flat) & !grepl("/", flat, fixed = TRUE)]
+  keep <- nzchar(flat) & !grepl("/", flat, fixed = TRUE)
+  flat <- flat[keep]
+  src_time <- stats::setNames(results$last_modified[keep], flat)
   chosen <- select_latest_per_model(flat, include_sensitivity)
-  existing <- sub("^inputs/fit/", "", aws_s3_ls("inputs/fit/")$key)
+  inputs <- aws_s3_ls("inputs/fit/")
+  dst_time <- stats::setNames(inputs$last_modified, sub("^inputs/fit/", "", inputs$key))
   status <- character(length(chosen))
+  src_mod <- dst_mod <- rep(NA_character_, length(chosen))
   for (i in seq_along(chosen)) {
-    if (chosen[[i]] %in% existing) {
-      status[[i]] <- "exists"
-      next
+    name <- chosen[[i]]
+    exists <- name %in% names(dst_time)
+    if (exists) {
+      newer <- isTRUE(parse_s3_time(src_time[[name]]) > parse_s3_time(dst_time[[name]]))
+      if (!newer) {
+        status[[i]] <- "exists"
+        next
+      }
+      src_mod[[i]] <- src_time[[name]]
+      dst_mod[[i]] <- dst_time[[name]]
     }
-    aws_s3_cp(s3_uri(paste0("results/fit/", chosen[[i]])), s3_uri(paste0("inputs/fit/", chosen[[i]])))
-    status[[i]] <- "promoted"
+    aws_s3_cp(s3_uri(paste0("results/fit/", name)), s3_uri(paste0("inputs/fit/", name)))
+    status[[i]] <- if (exists) "replaced" else "promoted"
   }
-  data.frame(file = chosen, status = status, stringsAsFactors = FALSE)
+  data.frame(file = chosen, status = status, src_modified = src_mod, dst_modified = dst_mod, stringsAsFactors = FALSE)
 }
