@@ -50,6 +50,17 @@ mkdir -p outputs/models/fit
 if [ "$mode" = "resume" ]; then
   echo ">>> Downloading $resume_name from $BUCKET/inputs/fit ..."
   cloud_cp_from "inputs/fit/$resume_name" "outputs/models/fit/$resume_name"
+
+  # fit_cloud.R appends to the model's log; fetch the previous runs' copy first
+  # (best effort) so a spot retry or resume extends it instead of replacing it in
+  # results/fit/. Name = log_fit_<model><suffix>.txt (model_name_from_rds + --suffix).
+  suffix=""; prev=""
+  for a in "$@"; do
+    [ "$prev" = "--suffix" ] && suffix="$a"
+    prev="$a"
+  done
+  log_stem="$(sed -E 's/^[0-9]{6}_//; s/(_extended)+$//' <<<"${resume_name%.rds}")${suffix}"
+  cloud_cp_from "results/fit/log_fit_${log_stem}.txt" "outputs/models/fit/log_fit_${log_stem}.txt"     || echo ">>> No previous fit log for $log_stem in results/fit; starting a new one"
 else
   echo ">>> Downloading raw experiment data from $BUCKET/inputs/data ..."
   mkdir -p data/exp1 data/exp2

@@ -199,3 +199,30 @@ test_that("check_convergence refuses criteria that gate no group", {
   local_check(list(mu = blk(1, 1000)))
   expect_error(check_convergence(mock_emc(), list(num_samples = 10L)), "gates no parameter groups")
 })
+
+
+# =============================================================================
+# finish_run(): the summary must be in the log before the final upload
+# =============================================================================
+
+test_that("finish_run writes the RUN SUMMARY before the log-only upload hook runs", {
+  log_file <- withr::local_tempfile()
+  write_run_header(log_file, list(model = "m"))
+  local_check(list(mu = blk(c(1.01, 1.03), c(900, 800)), alpha = list(s1 = blk(1.02, 900)),
+                   sigma2 = blk(1.3, 50), correlation = blk(1.5, 20)))
+
+  seen <- NULL
+  hook <- function(rds_path, log_path) seen <<- list(rds = rds_path, log = readLines(log_path))
+  cc   <- list(num_samples = 40L, mu = list(max_rhat = 1.05, min_ess = 500),
+               alpha = list(max_rhat = 1.1, min_ess = 400))
+  res  <- list(model = mock_emc(60L), converged = TRUE, n_tries = 2L)
+  quietly(finish_run(log_file, "m", res, NULL, cc, started_at = Sys.time(),
+                     output = "260101_m.rds", post_save_hook = hook))
+
+  expect_null(seen$rds)
+  expect_true(any(grepl("^===== RUN SUMMARY", seen$log)))
+  expect_true("sample_iters_total: 60" %in% seen$log)
+  expect_true("status: CONVERGED" %in% seen$log)
+  expect_true(any(grepl("^sigma2: .*\\(descriptive\\)$", seen$log)))
+  expect_true(any(grepl("^worst_mu_params: ", seen$log)))
+})
