@@ -50,7 +50,7 @@ ledger_read <- function(ledger_path = CLOUD_LEDGER) {
 }
 
 
-#' Median runtime (hours) of successful finished jobs of a kind; NA if none.
+#' Median total runtime (hours, summed over spot attempts) of successful finished jobs of a kind; NA if none.
 ledger_median_hours <- function(kind, records = ledger_read()) {
   hours <- vapply(records, function(r) {
     if (identical(r$event, "finished") && identical(r$kind, kind) && identical(r$status, "SUCCEEDED")) {

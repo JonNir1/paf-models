@@ -10,6 +10,7 @@ ROOT <- Sys.getenv("PAF_REPO_ROOT", unset = getwd())
 source(file.path(ROOT, "R", "utils.R"))
 source_root("R/cloud/helpers/plan.R")
 source_root("R/cloud/helpers/sync.R")
+source_root("R/cloud/paf_aws.R")
 source(file.path(ROOT, "__tests__", "fixtures", "common.R"))   # local_mocks(), call_recorder()
 
 T0 <- as.POSIXct("2026-11-26 10:00:00", tz = "UTC")
@@ -195,6 +196,41 @@ test_that("ledger: events mirror to a dated S3 key; only successful runs feed th
   expect_equal(wall_hours_for("fit"), 4)
   expect_equal(wall_hours_for("smoke"), 0.25)   # configured value wins over the ledger
   expect_match(s3$calls()[[1]][[2]], "^s3://jon-nir/paf-models/ledger/[0-9]{4}-[0-9]{2}/[0-9]{8}T[0-9]{6}Z_p1_finished\\.json$")
+})
+
+
+H <- 3.6e6   # one hour in ms
+
+# A terminal Batch job with one attempts[] entry per (start, stop) pair given in hours.
+fake_job <- function(spans, status = "SUCCEEDED", id = "job-aaaa1111") {
+  attempts <- lapply(spans, function(s) list(startedAt = s[[1]] * H, stoppedAt = s[[2]] * H,
+                                             container = list(logStreamName = sprintf("paf/default/s%d", round(s[[1]])))))
+  last <- spans[[length(spans)]]
+  list(jobId = id, jobName = "paf-fit-x-1", status = status, attempts = attempts,
+       startedAt = last[[1]] * H, stoppedAt = last[[2]] * H,
+       container = list(logStreamName = attempts[[length(attempts)]]$container$logStreamName),
+       tags = list(PlanId = "p1", Kind = "fit"))
+}
+
+
+test_that("finished: every attempt is costed (with overhead each), once per job even across status calls", {
+  # Why: a spot-reclaimed attempt was costed as zero (ledger $5.40 vs real ~$6.50), and re-polling must not re-cost.
+  local_cloud_env()
+  local_mocks(recorded_price = function(plan_id, kind) 0.30)
+  job <- fake_job(list(c(0, 2), c(3, 7)))
+  record_finished(list(job))
+  record_finished(list(job))
+  ev <- ledger_read()
+  expect_equal(length(ev), 1L)
+  expect_equal(c(ev[[1]]$n_attempts, ev[[1]]$runtime_hours, ev[[1]]$overhead_hours), c(2, 6, 0.2))
+  expect_equal(ev[[1]]$attempt_hours, c(2, 4))
+  expect_equal(ev[[1]]$est_actual_cost_usd, (6 + 0.2) * 0.30)
+
+  bare <- fake_job(list(c(0, 1)), id = "job-bbbb2222")
+  bare$attempts <- list()   # no attempts[]: job-level times are used
+  record_finished(list(bare))
+  expect_equal(ledger_read()[[2]]$n_attempts, 1L)
+  expect_equal(ledger_median_hours("fit"), mean(c(6, 1)))
 })
 
 

@@ -47,19 +47,37 @@ recorded_price <- function(plan_id, kind) {
 }
 
 
-#' Log a `finished` event for each job that reached a terminal state and has none yet.
+#' Hours of each attempt of a job (describe-jobs `attempts[]`), skipping attempts that never ran.
+#' Falls back to the job-level times when Batch lists no attempts.
+attempt_hours <- function(j) {
+  spans <- lapply(or_default(j$attempts, list()), function(a) c(a$startedAt, a$stoppedAt))
+  spans <- Filter(function(s) length(s) == 2L, spans)
+  if (length(spans) == 0L && !is.null(j$startedAt) && !is.null(j$stoppedAt)) spans <- list(c(j$startedAt, j$stoppedAt))
+  vapply(spans, function(s) (s[[2]] - s[[1]]) / 3.6e6, numeric(1))
+}
+
+
+#' Log one `finished` event per job that reached a terminal state and has none yet.
+#'
+#' Every attempt (a spot reclaim starts a fresh instance) is costed with its own overhead, so
+#' `runtime_hours` is the summed attempt time, not just the last attempt's.
 record_finished <- function(jobs) {
   done <- ledger_finished_jobs()
   for (j in jobs) {
-    if (!j$status %in% TERMINAL_STATES || j$jobId %in% done || is.null(j$startedAt) || is.null(j$stoppedAt)) next
-    hours <- (j$stoppedAt - j$startedAt) / 3.6e6
+    if (!j$status %in% TERMINAL_STATES || j$jobId %in% done) next
+    per_attempt <- attempt_hours(j)
+    if (length(per_attempt) == 0L) next
+    hours <- sum(per_attempt)
+    overhead <- INSTANCE_OVERHEAD_HOURS * length(per_attempt)
     plan_id <- or_default(j$tags$PlanId, "unknown")
     kind <- or_default(j$tags$Kind, "unknown")
     price <- recorded_price(plan_id, kind)
     ledger_append("finished", plan_id, list(job_id = j$jobId, kind = kind, status = j$status,
+                                            n_attempts = length(per_attempt),
+                                            attempt_hours = round(per_attempt, 4),
                                             runtime_hours = round(hours, 4),
-                                            overhead_hours = INSTANCE_OVERHEAD_HOURS,
-                                            est_actual_cost_usd = round((hours + INSTANCE_OVERHEAD_HOURS) * price, 4)))
+                                            overhead_hours = overhead,
+                                            est_actual_cost_usd = round((hours + overhead) * price, 4)))
   }
 }
 
