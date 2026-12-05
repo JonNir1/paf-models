@@ -103,6 +103,7 @@ See `infra/README.md` for admin CloudShell setup.
   ledger/                              <- wrapper event ledger
   ```
   Agents may write only `inputs/fit/` (`promote`) and `ledger/`; Batch jobs write `results/`.
+- **Wrapper subcommand details (`R/cloud/paf_aws.R`):** `status` logs one `finished` ledger event per terminal job, costing every Batch attempt (`attempts[]`, instance overhead per attempt; event has `n_attempts`, `attempt_hours`, `runtime_hours` = summed attempt hours, which is also what the wall-time median uses). `logs <job-id> [--tail N] [--attempt K]` shows the last attempt by default and prints a header listing all attempts (K is 1-based). `promote [--include-sensitivity] [--replace-newer]` copies the latest fit per model to `inputs/fit/` and never overwrites by default: a same-name copy whose `results/fit/` source has a strictly newer S3 `LastModified` is reported as `stale` (with both times). With `--replace-newer` it is replaced (`replaced`, a `promote_replaced` ledger event written right after each copy), unless the model has a launched `fit`/`resume` job with no `finished` event; the model is read from the plan file's args (`--resume <file>` name or the `--model-script`'s `MODEL_NAME` in the current checkout), and a job that cannot be resolved blocks all replacements (`blocked`; run `status` first). Needs only PutObject, no delete. Ledger S3 mirror keys include the job id or file name and a counter, so same-second events do not collide.
 
 ---
 
