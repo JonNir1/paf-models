@@ -7,11 +7,14 @@
 #'        [--market spot|on-demand] [--env NAME=VALUE]...
 #'   launch <plan-id>                         re-validate, then submit
 #'   status [plan-id|job-id]
-#'   logs <job-id> [--tail N]
+#'   logs <job-id> [--tail N] [--attempt K]   last attempt by default; K is 1-based
 #'   terminate <job-id|plan-id>
 #'   cost                                     month-to-date vs budget
 #'   sync <kind>                              S3 results -> main checkout outputs/
-#'   promote [--include-sensitivity]          results/fit -> inputs/fit (latest per model)
+#'   promote [--include-sensitivity] [--replace-newer]
+#'                                            results/fit -> inputs/fit (latest per model); never overwrites
+#'                                            unless --replace-newer, and then only a same-name copy whose
+#'                                            source is strictly newer and whose model has no unfinished fit/resume job
 #'
 #' Credentials come only from the SSO profile `paf-agent`; if the session has
 #' expired the user must run `aws sso login --profile paf-agent` themselves.
@@ -47,19 +50,37 @@ recorded_price <- function(plan_id, kind) {
 }
 
 
-#' Log a `finished` event for each job that reached a terminal state and has none yet.
+#' Hours of each attempt of a job (describe-jobs `attempts[]`), skipping attempts that never ran.
+#' Falls back to the job-level times when Batch lists no attempts.
+attempt_hours <- function(j) {
+  spans <- lapply(or_default(j$attempts, list()), function(a) c(a$startedAt, a$stoppedAt))
+  spans <- Filter(function(s) length(s) == 2L, spans)
+  if (length(spans) == 0L && !is.null(j$startedAt) && !is.null(j$stoppedAt)) spans <- list(c(j$startedAt, j$stoppedAt))
+  vapply(spans, function(s) (s[[2]] - s[[1]]) / 3.6e6, numeric(1))
+}
+
+
+#' Log one `finished` event per job that reached a terminal state and has none yet.
+#'
+#' Every attempt (a spot reclaim starts a fresh instance) is costed with its own overhead, so
+#' `runtime_hours` is the summed attempt time, not just the last attempt's.
 record_finished <- function(jobs) {
   done <- ledger_finished_jobs()
   for (j in jobs) {
-    if (!j$status %in% TERMINAL_STATES || j$jobId %in% done || is.null(j$startedAt) || is.null(j$stoppedAt)) next
-    hours <- (j$stoppedAt - j$startedAt) / 3.6e6
+    if (!j$status %in% TERMINAL_STATES || j$jobId %in% done) next
+    per_attempt <- attempt_hours(j)
+    if (length(per_attempt) == 0L) next
+    hours <- sum(per_attempt)
+    overhead <- INSTANCE_OVERHEAD_HOURS * length(per_attempt)
     plan_id <- or_default(j$tags$PlanId, "unknown")
     kind <- or_default(j$tags$Kind, "unknown")
     price <- recorded_price(plan_id, kind)
     ledger_append("finished", plan_id, list(job_id = j$jobId, kind = kind, status = j$status,
+                                            n_attempts = length(per_attempt),
+                                            attempt_hours = round(per_attempt, 4),
                                             runtime_hours = round(hours, 4),
-                                            overhead_hours = INSTANCE_OVERHEAD_HOURS,
-                                            est_actual_cost_usd = round((hours + INSTANCE_OVERHEAD_HOURS) * price, 4)))
+                                            overhead_hours = overhead,
+                                            est_actual_cost_usd = round((hours + overhead) * price, 4)))
   }
 }
 
@@ -114,14 +135,54 @@ cmd_status <- function(args) {
 }
 
 
+#' Attempts of a job as list(stream, reason, current) in order; a job without attempts[] is one attempt.
+#'
+#' Batch adds an `attempts[]` entry only when an attempt stops, so the live attempt of a running
+#' retry shows up only as `container.logStreamName`; it is appended as a current attempt.
+job_attempts <- function(job) {
+  att <- or_default(job$attempts, list())
+  if (length(att) == 0L) return(list(list(stream = job$container$logStreamName, reason = job$statusReason, current = FALSE)))
+  out <- lapply(att, function(a) list(stream = a$container$logStreamName, reason = or_default(a$statusReason, a$container$reason),
+                                      current = FALSE))
+  live <- job$container$logStreamName
+  if (!is.null(live) && !identical(live, out[[length(out)]]$stream)) {
+    out[[length(out) + 1L]] <- list(stream = live, reason = NULL, current = TRUE)
+  }
+  out
+}
+
+
+#' Attempt (1-based) to show: `--attempt K`, default the last; errors on an invalid K.
+choose_attempt <- function(args, n) {
+  if (!"--attempt" %in% args) return(n)
+  k <- suppressWarnings(parse_int_arg(args, "--attempt"))
+  if (is.null(k) || is.na(k) || k < 1L || k > n) {
+    stop(sprintf("--attempt must be an integer from 1 to %d (this job has %d attempt(s))", n, n), call. = FALSE)
+  }
+  k
+}
+
+
 cmd_logs <- function(args) {
   aws_assert_role()
-  if (length(args) < 1L || !grepl(JOB_ID_REGEX, args[[1]])) stop("usage: logs <job-id> [--tail N]", call. = FALSE)
+  usage <- "usage: logs <job-id> [--tail N] [--attempt K]"
+  if (length(args) < 1L || !grepl(JOB_ID_REGEX, args[[1]])) stop(usage, call. = FALSE)
   tail <- parse_int_arg(args, "--tail")
   tail <- if (is.null(tail) || is.na(tail)) 50L else min(max(tail, 1L), 1000L)
   job <- aws_describe_jobs(args[[1]])[[1]]
-  stream <- job$container$logStreamName
-  if (is.null(stream)) stop("Job has no log stream yet (not started?)", call. = FALSE)
+  attempts <- job_attempts(job)
+  k <- choose_attempt(args, length(attempts))
+  say(sprintf("Job %s: %d attempt(s), showing attempt %d%s", args[[1]], length(attempts), k,
+              if (length(attempts) > 1L) " (use --attempt K for another)" else ""))
+  for (i in seq_along(attempts)) {
+    reason <- attempts[[i]]$reason
+    say(sprintf("  %s attempt %d: %s%s%s", if (i == k) ">" else " ", i,
+                if (is.null(attempts[[i]]$stream)) "no log stream" else "log stream",
+                if (attempts[[i]]$current) ", running" else "",
+                if (is.null(reason)) "" else paste0(", ", substr(redact_aws_text(reason), 1L, 120L))))
+  }
+  stream <- attempts[[k]]$stream
+  if (is.null(stream)) stop(sprintf("Attempt %d has no log stream (not started?)", k), call. = FALSE)
   cat(redact_aws_text(aws_log_events(stream, tail)), sep = "\n")
 }
 
@@ -163,11 +224,75 @@ cmd_sync <- function(args) {
 }
 
 
+#' Model (plus `--suffix`) a fit/resume job writes, from its plan args (`--resume <file>.rds` or
+#' `--model-script <path>`); NA if unknown. fit_cloud.R names its output `<model><suffix>`.
+job_model <- function(args) {
+  resume <- parse_str_arg(args, "--resume")
+  script <- parse_str_arg(args, "--model-script")
+  base <- if (!is.null(resume)) fit_file_model(basename(resume)) else if (!is.null(script)) {
+    tryCatch(model_script_name(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), script)), error = function(e) NA_character_)
+  } else NA_character_
+  if (is.na(base)) return(NA_character_)
+  paste0(base, or_default(parse_str_arg(args, "--suffix"), ""))
+}
+
+
+#' Launched fit/resume jobs without a `finished` event, with the model each writes.
+#'
+#' The `launched` event records only job ids and kinds, so each job's args come from the plan file
+#' (same position as in the event) and a `--model-script` is resolved to its MODEL_NAME in the current
+#' checkout. Anything that cannot be resolved is returned in `unknown` (the safe direction: it blocks).
+#' @return list(models, jobs, unknown): models/jobs are parallel vectors.
+unfinished_fit_models <- function(records = ledger_read()) {
+  finished <- ledger_finished_jobs(records)
+  out <- list(models = character(0), jobs = character(0), unknown = character(0))
+  for (r in Filter(function(r) identical(r$event, "launched"), records)) {
+    ids <- as.character(unlist(r$job_ids))
+    kinds <- as.character(unlist(r$kinds))
+    todo <- which(!ids %in% finished & kinds %in% c("fit", "resume"))
+    if (length(todo) == 0L) next
+    path <- plan_path(r$plan_id)
+    plan_jobs <- if (file.exists(path)) jobs_of_plan(path) else list()
+    for (i in todo) {
+      same <- length(plan_jobs) >= i && identical(plan_jobs[[i]]$kind, kinds[[i]])
+      model <- if (same) job_model(as.character(unlist(plan_jobs[[i]]$args))) else NA_character_
+      if (is.na(model)) {
+        out$unknown <- c(out$unknown, ids[[i]])
+      } else {
+        out$models <- c(out$models, model)
+        out$jobs <- c(out$jobs, ids[[i]])
+      }
+    }
+  }
+  out
+}
+
+
+jobs_of_plan <- function(path) tryCatch(jsonlite::fromJSON(path, simplifyVector = FALSE)$jobs, error = function(e) list())
+
+
 cmd_promote <- function(args) {
   aws_assert_role()
-  res <- promote_fits(include_sensitivity = "--include-sensitivity" %in% args)
-  say(sprintf("%d promoted, %d already in inputs/fit/ (never overwritten).", sum(res$status == "promoted"), sum(res$status == "exists")))
-  for (i in seq_len(nrow(res))) say(sprintf("  %-9s %s", res$status[[i]], res$file[[i]]))
+  replace <- "--replace-newer" %in% args
+  busy <- if (replace) unfinished_fit_models() else list(models = character(0), jobs = character(0), unknown = character(0))
+  log_replace <- function(file, old, new) {
+    ledger_append("promote_replaced", "promote", list(file = file, old_modified = old, new_modified = new))
+  }
+  res <- promote_fits(include_sensitivity = "--include-sensitivity" %in% args, replace_newer = replace,
+                      busy = busy,
+                      on_replace = log_replace)
+  count <- function(s) sum(res$status == s)
+  say(sprintf("%d promoted, %d replaced, %d kept (inputs/fit/ copy not older), %d stale, %d blocked.",
+              count("promoted"), count("replaced"), count("exists"), count("stale"), count("blocked")))
+  for (i in seq_len(nrow(res))) {
+    st <- res$status[[i]]
+    say(sprintf("  %-9s %s", st, res$file[[i]]))
+    times <- sprintf("results/fit modified %s, inputs/fit modified %s", res$src_modified[[i]], res$dst_modified[[i]])
+    if (st == "replaced") say("            replaced inputs/fit/", res$file[[i]], " (", times, ")")
+    if (st == "stale") say("            stale: newer source in results/fit (", times, ")")
+    if (st == "blocked") say("            refused: ", res$note[[i]])
+  }
+  if (count("stale") > 0L) say("Stale copies were left alone. If the newer results/fit file is the one you want, re-run with --replace-newer.")
 }
 
 

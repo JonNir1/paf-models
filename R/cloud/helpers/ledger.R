@@ -2,7 +2,8 @@
 #' Append-only ledger of cloud job events, kept locally (.paf-aws/ledger.jsonl)
 #' and mirrored to S3 (ledger/<YYYY-MM>/<UTC ts>_<planid>_<event>.json).
 #'
-#' Events: planned, launched, terminated, finished (actual runtime + est. cost).
+#' Events: planned, launched, terminated, finished (actual runtime + est. cost over all attempts),
+#' promote_replaced (an inputs/fit/ copy overwritten by a strictly newer results/fit/ object).
 #' Finished-job runtimes feed the wall-time estimate of later plans.
 #'
 #' Source chain: ledger.R -> aws_api.R
@@ -11,10 +12,23 @@
 source(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), "R", "utils.R"))
 source_root("R/cloud/helpers/aws_api.R")
 
-LEDGER_EVENTS <- c("planned", "launched", "terminated", "finished")
+LEDGER_EVENTS <- c("planned", "launched", "terminated", "finished", "promote_replaced")
 
 
 utc_stamp <- function(time = Sys.time()) format(time, "%Y%m%dT%H%M%SZ", tz = "UTC")
+
+
+LEDGER_SEQ <- new.env()
+LEDGER_SEQ$n <- 0L
+
+
+#' S3 mirror key of an event: unique within a second (job id or file name + a per-process counter).
+ledger_key <- function(now, plan_id, event, data = list()) {
+  what <- gsub("[^A-Za-z0-9._-]", "_", as.character(c(data$job_id, data$file, "")[[1]]))
+  LEDGER_SEQ$n <- LEDGER_SEQ$n + 1L
+  sprintf("ledger/%s/%s_%s_%s%s_%03d.json", format(now, "%Y-%m", tz = "UTC"), utc_stamp(now), plan_id, event,
+          if (nzchar(what)) paste0("_", what) else "", LEDGER_SEQ$n %% 1000L)
+}
 
 
 #' Append one event to the local ledger and mirror it to S3.
@@ -30,7 +44,7 @@ ledger_append <- function(event, plan_id, data = list(), ledger_path = CLOUD_LED
   dir.create(dirname(ledger_path), recursive = TRUE, showWarnings = FALSE)
   cat(line, "\n", file = ledger_path, sep = "", append = TRUE)
   if (mirror) {
-    key <- sprintf("ledger/%s/%s_%s_%s.json", format(now, "%Y-%m", tz = "UTC"), utc_stamp(now), plan_id, event)
+    key <- ledger_key(now, plan_id, event, data)
     tmp <- tempfile("ledger_", fileext = ".json")
     on.exit(unlink(tmp), add = TRUE)
     writeLines(line, tmp)
@@ -50,7 +64,7 @@ ledger_read <- function(ledger_path = CLOUD_LEDGER) {
 }
 
 
-#' Median runtime (hours) of successful finished jobs of a kind; NA if none.
+#' Median total runtime (hours, summed over spot attempts) of successful finished jobs of a kind; NA if none.
 ledger_median_hours <- function(kind, records = ledger_read()) {
   hours <- vapply(records, function(r) {
     if (identical(r$event, "finished") && identical(r$kind, kind) && identical(r$status, "SUCCEEDED")) {

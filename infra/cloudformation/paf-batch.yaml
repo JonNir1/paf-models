@@ -132,6 +132,8 @@ Resources:
                 Action:
                   - s3:GetObject
                   - s3:PutObject
+                  - s3:GetObjectTagging
+                  - s3:PutObjectTagging
                 Resource: !Sub "arn:aws:s3:::${BucketName}/${BucketPrefix}/*"
               - Sid: NoDeletes
                 Effect: Deny

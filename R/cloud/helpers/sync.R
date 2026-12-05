@@ -5,7 +5,10 @@
 #'   promote_fits()      : latest-dated results/fit/YYMMDD_<model>.rds per model
 #'                         -> inputs/fit/ (the resume/recovery/ppc/bf inputs)
 #'
-#' Neither ever overwrites an existing file; both skip it and say so.
+#' sync never overwrites an existing file. promote never overwrites by default; with
+#' `replace_newer` it replaces an inputs/fit/ copy only when the results/fit/ object is
+#' strictly newer (a spot retry checkpoints to inputs/fit/<same name>) and the model has no
+#' unfinished fit/resume job. The agent role cannot delete or restore objects, so this is explicit.
 #'
 #' Source chain: sync.R -> aws_api.R
 #' =============================================================================
@@ -94,22 +97,74 @@ select_latest_per_model <- function(keys, include_sensitivity = FALSE) {
 }
 
 
+#' S3 `LastModified` text (e.g. "2026-12-03T10:00:00+00:00" or "...Z") as POSIXct; NA if unparsable.
+parse_s3_time <- function(x) {
+  x <- sub("Z$", "+0000", sub("([+-][0-9]{2}):([0-9]{2})$", "\\1\\2", sub("\\.[0-9]+", "", x)))
+  as.POSIXct(x, format = "%Y-%m-%dT%H:%M:%S%z", tz = "UTC")
+}
+
+
+#' Model name of a fit file name `YYMMDD_<model>[_extended].rds`.
+fit_file_model <- function(file) sub("(_extended)+$", "", sub("^[0-9]{6}_", "", sub("\\.rds$", "", file)))
+
+
 #' Copy the latest fit per model from results/fit/ to inputs/fit/ inside the bucket.
-#' @return data.frame(file, status) with status "promoted" or "exists".
-promote_fits <- function(include_sensitivity = FALSE) {
+#'
+#' A same-name inputs/fit/ copy is never touched unless `replace_newer` is TRUE, the results/fit/
+#' object has a strictly newer S3 LastModified (an equal, older or unparsable time keeps it),
+#' and the model is not busy.
+#' @param replace_newer Allow replacing a stale same-name copy.
+#' @param busy list(models = character, jobs = character, unknown = character) of unfinished
+#'   fit/resume jobs (see `unfinished_fit_models()`); `unknown` jobs block every replacement.
+#' @param on_replace Optional function(file, old_modified, new_modified) called right after each replacing copy.
+#' @return data.frame(file, status, src_modified, dst_modified, note). status: "promoted" (new),
+#'   "replaced", "exists" (kept, source not newer), "stale" (newer source, flag not given) or
+#'   "blocked" (newer source, flag given, but an unfinished job may still write the model).
+promote_fits <- function(include_sensitivity = FALSE, replace_newer = FALSE,
+                         busy = list(models = character(0), jobs = character(0), unknown = character(0)),
+                         on_replace = NULL) {
   results <- aws_s3_ls("results/fit/")
   flat <- sub("^results/fit/", "", results$key)
-  flat <- flat[nzchar(flat) & !grepl("/", flat, fixed = TRUE)]
+  keep <- nzchar(flat) & !grepl("/", flat, fixed = TRUE)
+  flat <- flat[keep]
+  src_time <- stats::setNames(results$last_modified[keep], flat)
   chosen <- select_latest_per_model(flat, include_sensitivity)
-  existing <- sub("^inputs/fit/", "", aws_s3_ls("inputs/fit/")$key)
-  status <- character(length(chosen))
-  for (i in seq_along(chosen)) {
-    if (chosen[[i]] %in% existing) {
-      status[[i]] <- "exists"
-      next
+  inputs <- aws_s3_ls("inputs/fit/")
+  dst_time <- stats::setNames(inputs$last_modified, sub("^inputs/fit/", "", inputs$key))
+  n <- length(chosen)
+  status <- note <- character(n)
+  src_mod <- dst_mod <- rep(NA_character_, n)
+  for (i in seq_len(n)) {
+    name <- chosen[[i]]
+    exists <- name %in% names(dst_time)
+    if (exists) {
+      if (!isTRUE(parse_s3_time(src_time[[name]]) > parse_s3_time(dst_time[[name]]))) {
+        status[[i]] <- "exists"
+        next
+      }
+      src_mod[[i]] <- src_time[[name]]
+      dst_mod[[i]] <- dst_time[[name]]
+      if (!replace_newer) {
+        status[[i]] <- "stale"
+        next
+      }
+      model <- fit_file_model(name)
+      hit <- startsWith(model, busy$models)   # prefix match: over-blocking (e.g. an unseen suffix) is the safe direction
+      if (length(busy$unknown) > 0L || any(hit)) {
+        status[[i]] <- "blocked"
+        note[[i]] <- if (any(hit)) {
+          sprintf("unfinished job(s) %s for model %s", paste(busy$jobs[hit], collapse = ", "), model)
+        } else {
+          sprintf("cannot tell which model unfinished job(s) %s write (plan or script unreadable); run status, then retry",
+                  paste(busy$unknown, collapse = ", "))
+        }
+        next
+      }
     }
-    aws_s3_cp(s3_uri(paste0("results/fit/", chosen[[i]])), s3_uri(paste0("inputs/fit/", chosen[[i]])))
-    status[[i]] <- "promoted"
+    aws_s3_cp(s3_uri(paste0("results/fit/", name)), s3_uri(paste0("inputs/fit/", name)))
+    status[[i]] <- if (exists) "replaced" else "promoted"
+    if (exists && is.function(on_replace)) on_replace(name, dst_mod[[i]], src_mod[[i]])
   }
-  data.frame(file = chosen, status = status, stringsAsFactors = FALSE)
+  data.frame(file = chosen, status = status, src_modified = src_mod, dst_modified = dst_mod, note = note,
+             stringsAsFactors = FALSE)
 }

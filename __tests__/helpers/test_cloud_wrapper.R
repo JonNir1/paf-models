@@ -10,6 +10,7 @@ ROOT <- Sys.getenv("PAF_REPO_ROOT", unset = getwd())
 source(file.path(ROOT, "R", "utils.R"))
 source_root("R/cloud/helpers/plan.R")
 source_root("R/cloud/helpers/sync.R")
+source_root("R/cloud/paf_aws.R")
 source(file.path(ROOT, "__tests__", "fixtures", "common.R"))   # local_mocks(), call_recorder()
 
 T0 <- as.POSIXct("2026-11-26 10:00:00", tz = "UTC")
@@ -194,7 +195,74 @@ test_that("ledger: events mirror to a dated S3 key; only successful runs feed th
   expect_true(is.na(ledger_median_hours("bf")))
   expect_equal(wall_hours_for("fit"), 4)
   expect_equal(wall_hours_for("smoke"), 0.25)   # configured value wins over the ledger
-  expect_match(s3$calls()[[1]][[2]], "^s3://jon-nir/paf-models/ledger/[0-9]{4}-[0-9]{2}/[0-9]{8}T[0-9]{6}Z_p1_finished\\.json$")
+  expect_match(s3$calls()[[1]][[2]], "^s3://jon-nir/paf-models/ledger/[0-9]{4}-[0-9]{2}/[0-9]{8}T[0-9]{6}Z_p1_finished_j2_[0-9]{3}\\.json$")
+  # Same second, same event, different job: the mirror keys must not collide (they used to overwrite each other).
+  keys <- vapply(s3$calls(), function(cl) cl[[2]], "")
+  expect_equal(length(unique(keys)), length(keys))
+})
+
+
+H <- 3.6e6   # one hour in ms
+
+# A terminal Batch job with one attempts[] entry per (start, stop) pair given in hours.
+fake_job <- function(spans, status = "SUCCEEDED", id = "job-aaaa1111") {
+  attempts <- lapply(spans, function(s) list(startedAt = s[[1]] * H, stoppedAt = s[[2]] * H,
+                                             container = list(logStreamName = sprintf("paf/default/s%d", round(s[[1]])))))
+  last <- spans[[length(spans)]]
+  list(jobId = id, jobName = "paf-fit-x-1", status = status, attempts = attempts,
+       startedAt = last[[1]] * H, stoppedAt = last[[2]] * H,
+       container = list(logStreamName = attempts[[length(attempts)]]$container$logStreamName),
+       tags = list(PlanId = "p1", Kind = "fit"))
+}
+
+
+test_that("finished: every attempt is costed (with overhead each), once per job even across status calls", {
+  # Why: a spot-reclaimed attempt was costed as zero (ledger $5.40 vs real ~$6.50), and re-polling must not re-cost.
+  local_cloud_env()
+  local_mocks(recorded_price = function(plan_id, kind) 0.30)
+  job <- fake_job(list(c(0, 2), c(3, 7)))
+  record_finished(list(job))
+  record_finished(list(job))
+  ev <- ledger_read()
+  expect_equal(length(ev), 1L)
+  expect_equal(c(ev[[1]]$n_attempts, ev[[1]]$runtime_hours, ev[[1]]$overhead_hours), c(2, 6, 0.2))
+  expect_equal(ev[[1]]$attempt_hours, c(2, 4))
+  expect_equal(ev[[1]]$est_actual_cost_usd, (6 + 0.2) * 0.30)
+
+  partial <- fake_job(list(c(0, 1), c(2, 3)), id = "job-cccc3333")
+  partial$attempts[[1]]$startedAt <- NULL   # an attempt that never started is skipped, not a crash
+  record_finished(list(partial))
+  expect_equal(ledger_read()[[2]]$n_attempts, 1L)
+
+  bare <- fake_job(list(c(0, 1)), id = "job-bbbb2222")
+  bare$attempts <- list()   # no attempts[]: job-level times are used
+  record_finished(list(bare))
+  expect_equal(ledger_read()[[3]]$n_attempts, 1L)
+  expect_equal(ledger_median_hours("fit"), median(c(6, 1, 1)))
+})
+
+
+test_that("logs: last attempt by default, --attempt K picks that attempt's stream, invalid K is refused", {
+  # Why: a reclaimed spot attempt's CloudWatch stream was unreachable; the choice must be explicit and bounded.
+  local_cloud_env()
+  streams <- character(0)
+  local_mocks(aws_describe_jobs = function(ids) list(fake_job(list(c(0, 2), c(3, 7)))),
+              aws_log_events = function(stream, tail) { streams <<- c(streams, stream); "line" })
+  out <- utils::capture.output(cmd_logs("job-aaaa1111"))
+  expect_equal(streams, "paf/default/s3")
+  expect_match(out[[1]], "2 attempt(s), showing attempt 2", fixed = TRUE)
+  utils::capture.output(cmd_logs(c("job-aaaa1111", "--attempt", "1")))
+  expect_equal(streams[[2]], "paf/default/s0")
+  for (bad in c("0", "3", "x")) expect_error(cmd_logs(c("job-aaaa1111", "--attempt", bad)), "--attempt must be")
+
+  # A running retry: attempts[] holds only the stopped attempt 1; the live stream is job-level only.
+  running <- fake_job(list(c(0, 2)), status = "RUNNING")
+  running$container$logStreamName <- "paf/default/live"
+  local_mocks(aws_describe_jobs = function(ids) list(running))
+  out <- utils::capture.output(cmd_logs("job-aaaa1111"))
+  expect_equal(streams[[length(streams)]], "paf/default/live")
+  expect_match(out[[1]], "2 attempt(s), showing attempt 2", fixed = TRUE)
+  expect_true(any(grepl("attempt 2: log stream, running", out, fixed = TRUE)))
 })
 
 
@@ -206,14 +274,78 @@ test_that("promote: latest date per model, sensitivity fits excluded unless aske
                c("260301_m1.rds", "260101_m2.rds", "260401_m2_sd2.rds"))
   expect_error(select_latest_per_model(c("260301_m1.rds", "260301_m1_extended.rds")), "Ambiguous")
 
-  ls_df <- function(k) data.frame(key = k, size = 1, last_modified = "x")
+  ls_df <- function(k, t = "2026-12-01T10:00:00+00:00") data.frame(key = k, size = 1, last_modified = t)
   cp <- call_recorder()
   local_mocks(aws_s3_ls = function(prefix) if (prefix == "results/fit/") ls_df(paste0("results/fit/", keys)) else ls_df("inputs/fit/260301_m1.rds"),
               aws_s3_cp = cp$fn)
   res <- promote_fits()
-  expect_equal(res$status, c("exists", "promoted"))
+  expect_equal(res$status, c("exists", "promoted"))   # same LastModified is not "strictly newer"
   expect_equal(length(cp$calls()), 1L)
   expect_equal(unlist(cp$calls()[[1]]), c("s3://jon-nir/paf-models/results/fit/260101_m2.rds", "s3://jon-nir/paf-models/inputs/fit/260101_m2.rds"))
+})
+
+
+test_that("promote: a newer same-name source is stale by default; --replace-newer replaces it unless the model has an unfinished job", {
+  # Why: overwriting inputs/fit is unrecoverable for the agent, so it needs a flag, a strictly newer source and no running job.
+  local_cloud_env()
+  cp <- call_recorder()
+  local_mocks(aws_s3_cp = function(src, dst) { cp$fn(src, dst); invisible(NULL) })
+  copies <- function() Filter(function(cl) startsWith(cl[[1]], "s3://"), cp$calls())   # the rest is ledger mirroring
+  ls_df <- function(k, t) data.frame(key = k, size = 1, last_modified = t)
+  listing <- function(src_time) function(prefix) {
+    if (prefix == "results/fit/") ls_df("results/fit/260301_m1.rds", src_time) else ls_df("inputs/fit/260301_m1.rds", "2026-12-01T10:00:00+00:00")
+  }
+  local_mocks(aws_s3_ls = listing("2026-12-02T09:30:00.000Z"))
+
+  out <- utils::capture.output(cmd_promote(character(0)))
+  expect_equal(length(copies()), 0L)
+  expect_true(any(grepl("stale: newer source in results/fit", out, fixed = TRUE)))
+  expect_true(any(grepl("--replace-newer", out, fixed = TRUE)))
+
+  # An unfinished resume job of the same model (matched through the plan args) blocks the replacement.
+  plan <- plan_create(parse_plan_args(c("resume", "--resume", "260301_m1.rds")), now = T0)
+  ledger_append("launched", plan$id, list(job_ids = "job-zzzz9999", kinds = "resume"))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(length(copies()), 0L)
+  expect_true(any(grepl("refused: unfinished job(s) job-zzzz9999 for model m1", out, fixed = TRUE)))
+
+  ledger_append("finished", plan$id, list(job_id = "job-zzzz9999", kind = "resume", status = "SUCCEEDED", runtime_hours = 1))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(unlist(copies()[[1]]), c("s3://jon-nir/paf-models/results/fit/260301_m1.rds", "s3://jon-nir/paf-models/inputs/fit/260301_m1.rds"))
+  expect_true(any(grepl("replaced inputs/fit/260301_m1.rds", out, fixed = TRUE)))
+  ev <- Filter(function(r) identical(r$event, "promote_replaced"), ledger_read())
+  expect_equal(c(ev[[1]]$file, ev[[1]]$old_modified), c("260301_m1.rds", "2026-12-01T10:00:00+00:00"))
+
+  # An unfinished job whose plan is gone cannot be matched to a model: refuse (safe direction).
+  ledger_append("launched", "deadbeef00", list(job_ids = "job-yyyy8888", kinds = "fit"))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(length(copies()), 1L)
+  expect_true(any(grepl("cannot tell which model", out, fixed = TRUE)))
+
+  # A running suffixed job writes <model><suffix>, and a --model-script job is resolved via its MODEL_NAME.
+  local_cloud_env()
+  repo <- withr::local_tempdir()
+  dir.create(file.path(repo, "R", "fit"), recursive = TRUE)
+  writeLines('MODEL_NAME <- "mq"', file.path(repo, "R", "fit", "mq.R"))
+  withr::local_envvar(PAF_REPO_ROOT = repo)
+  two <- ls_df(c("results/fit/260301_m1_sd2.rds", "results/fit/260301_mq.rds"), "2026-12-02T09:30:00+00:00")
+  local_mocks(aws_s3_ls = function(prefix) if (prefix == "results/fit/") two else
+    ls_df(sub("results", "inputs", two$key), "2026-12-01T10:00:00+00:00"))
+  p1 <- plan_create(parse_plan_args(c("resume", "--resume", "260301_m1.rds", "--suffix", "_sd2")), now = T0)
+  ledger_append("launched", p1$id, list(job_ids = "job-sfx00001", kinds = "resume"))
+  p2 <- plan_create(parse_plan_args(c("fit", "--model-script", "R/fit/mq.R")), now = T0)
+  ledger_append("launched", p2$id, list(job_ids = "job-scr00002", kinds = "fit"))
+  busy <- unfinished_fit_models()
+  expect_setequal(busy$models, c("m1_sd2", "mq"))
+  res <- promote_fits(include_sensitivity = TRUE, replace_newer = TRUE, busy = busy)
+  expect_equal(res$status, c("blocked", "blocked"))
+  expect_equal(length(Filter(function(cl) startsWith(cl[[1]], "s3://"), cp$calls())), 1L)   # no new copy
+
+  # Equal or older or unparsable source: kept even with the flag.
+  for (t in c("2026-12-01T10:00:00+00:00", "2026-11-30T09:30:00+00:00", "garbage")) {
+    local_mocks(aws_s3_ls = listing(t))
+    expect_equal(promote_fits(replace_newer = TRUE)$status, "exists")
+  }
 })
 
 

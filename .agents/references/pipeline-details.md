@@ -20,7 +20,8 @@ Fitting (`R/fit/`):
 - `R/fit/fit_ppc_cloud.R` — cloud posterior predictive simulation (called by `scripts/run_ppc.sh`).
 - `R/fit/fit_bf_cloud.R` — cloud bridge-sampling MLL of one fit (called by `scripts/run_bf.sh`).
 - `R/fit/helpers/build_model.R` — `build_lba_model()` factory; sources `fit_config.R` and `R/helpers/data.R`.
-- `R/fit/helpers/fitting.R` — `get_core_args`, `save_model`, `check_convergence`, `fit_to_convergence`, `model_log_path`, `stamp_emc2_version`, validators; sources `build_model.R`.
+- `R/fit/helpers/fitting.R` — `get_core_args`, `save_model`, `check_convergence`, `fit_to_convergence`, `model_log_path`, `stamp_emc2_version`, validators, `run_summary_diagnostics` + `finish_run` (RUN SUMMARY block, then log-only upload); sources `build_model.R`.
+  - **Fit log contract:** `fit_cloud.R` never truncates `log_fit_<name>.txt`. `write_run_header()` (`R/helpers/logging.R`) appends `===== RUN START <UTC> =====` + `key: value` lines (model, mode, job from `AWS_BATCH_JOB_ID` else `local`, attempt from `AWS_BATCH_JOB_ATTEMPT` else 1, `PAF_GIT_SHA` else NA, profile, criteria, fit-loop settings). On any normal end (converged, max_tries exhausted, caught error) `finish_run()` appends `format_run_summary()` (`===== RUN SUMMARY ... END SUMMARY =====`: status, runs_in_log, this_run, sample_iters_total, mu/alpha/sigma2/correlation Rhat/ESS with targets or "(descriptive)", worst_mu_params, output) BEFORE calling the hook with `rds_path = NULL` (log-only upload). SIGTERM writes no summary (the signal of an interrupted run). `scripts/run_fit.sh --resume` first downloads `results/fit/log_fit_<model><suffix>.txt` (best effort) so a retry appends to the S3 copy; a fresh `--model-script` run starts a new log.
 - `R/fit/helpers/recovery.R` — `extract_group_params`, `extract_design`, `simulate_recovery_data`, `truncate_to_window`; sources `fitting.R`.
 
 Evaluation (`R/eval/`):
@@ -102,6 +103,7 @@ See `infra/README.md` for admin CloudShell setup.
   ledger/                              <- wrapper event ledger
   ```
   Agents may write only `inputs/fit/` (`promote`) and `ledger/`; Batch jobs write `results/`.
+- **Wrapper subcommand details (`R/cloud/paf_aws.R`):** `status` logs one `finished` ledger event per terminal job, costing every Batch attempt (`attempts[]`, instance overhead per attempt; event has `n_attempts`, `attempt_hours`, `runtime_hours` = summed attempt hours, which is also what the wall-time median uses). `logs <job-id> [--tail N] [--attempt K]` shows the last attempt by default and prints a header listing all attempts (K is 1-based). `promote [--include-sensitivity] [--replace-newer]` copies the latest fit per model to `inputs/fit/` and never overwrites by default: a same-name copy whose `results/fit/` source has a strictly newer S3 `LastModified` is reported as `stale` (with both times). With `--replace-newer` it is replaced (`replaced`, a `promote_replaced` ledger event written right after each copy), unless the model has a launched `fit`/`resume` job with no `finished` event; the model is read from the plan file's args (`--resume <file>` name or the `--model-script`'s `MODEL_NAME` in the current checkout), and a job that cannot be resolved blocks all replacements (`blocked`; run `status` first). Needs only PutObject, no delete. Ledger S3 mirror keys include the job id or file name and a counter, so same-second events do not collide.
 
 ---
 
