@@ -171,8 +171,7 @@ cmd_logs <- function(args) {
   }
   stream <- attempts[[k]]$stream
   if (is.null(stream)) stop(sprintf("Attempt %d has no log stream (not started?)", k), call. = FALSE)
-  cat(redact_aws_text(aws_log_events(stream, tail)), sep = "
-")
+  cat(redact_aws_text(aws_log_events(stream, tail)), sep = "\n")
 }
 
 
