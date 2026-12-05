@@ -131,3 +131,8 @@ aws ec2 wait instance-terminated --instance-ids $ID
 aws ec2 describe-instances --instance-ids $ID `
   --query "Reservations[0].Instances[0].State.Name" --output text   # -> "terminated"
 ```
+
+## Wrapper notes: attempts and promote
+
+- `logs <job-id> --attempt K` reads attempt K's log stream (default: the last one); a spot-reclaimed attempt keeps its own stream.
+- The ledger cost of a job sums all its attempts. `promote` replaces a stale same-name `inputs/fit/` copy only when the `results/fit/` object is strictly newer; no manual `s3 rm` is needed.
