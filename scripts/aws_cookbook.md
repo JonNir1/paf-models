@@ -134,5 +134,5 @@ aws ec2 describe-instances --instance-ids $ID `
 
 ## Wrapper notes: attempts and promote
 
-- `logs <job-id> --attempt K` reads attempt K's log stream (default: the last one); a spot-reclaimed attempt keeps its own stream.
-- The ledger cost of a job sums all its attempts. `promote` replaces a stale same-name `inputs/fit/` copy only when the `results/fit/` object is strictly newer; no manual `s3 rm` is needed.
+- `logs <job-id> --attempt K` reads attempt K's log stream (default: the last one, which is the running one during a retry); a spot-reclaimed attempt keeps its own stream.
+- The ledger cost of a job sums all its attempts. `promote` never overwrites by default and reports a newer same-name source as `stale`. `promote --replace-newer` replaces it only if the `results/fit/` object is strictly newer and no `fit`/`resume` job of that model is unfinished (run `status` first); no manual `s3 rm` is needed.

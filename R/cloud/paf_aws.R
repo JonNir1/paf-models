@@ -11,8 +11,10 @@
 #'   terminate <job-id|plan-id>
 #'   cost                                     month-to-date vs budget
 #'   sync <kind>                              S3 results -> main checkout outputs/
-#'   promote [--include-sensitivity]          results/fit -> inputs/fit (latest per model); replaces a
-#'                                            same-name inputs/fit copy only if the source is strictly newer
+#'   promote [--include-sensitivity] [--replace-newer]
+#'                                            results/fit -> inputs/fit (latest per model); never overwrites
+#'                                            unless --replace-newer, and then only a same-name copy whose
+#'                                            source is strictly newer and whose model has no unfinished fit/resume job
 #'
 #' Credentials come only from the SSO profile `paf-agent`; if the session has
 #' expired the user must run `aws sso login --profile paf-agent` themselves.
@@ -222,19 +224,72 @@ cmd_sync <- function(args) {
 }
 
 
+#' Model a fit/resume job writes, from its plan args (`--resume <file>.rds` or `--model-script <path>`); NA if unknown.
+job_model <- function(args) {
+  resume <- parse_str_arg(args, "--resume")
+  if (!is.null(resume)) return(fit_file_model(basename(resume)))
+  script <- parse_str_arg(args, "--model-script")
+  if (is.null(script)) return(NA_character_)
+  tryCatch(model_script_name(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), script)), error = function(e) NA_character_)
+}
+
+
+#' Launched fit/resume jobs without a `finished` event, with the model each writes.
+#'
+#' The `launched` event records only job ids and kinds, so each job's args come from the plan file
+#' (same position as in the event) and a `--model-script` is resolved to its MODEL_NAME in the current
+#' checkout. Anything that cannot be resolved is returned in `unknown` (the safe direction: it blocks).
+#' @return list(models, jobs, unknown): models/jobs are parallel vectors.
+unfinished_fit_models <- function(records = ledger_read()) {
+  finished <- ledger_finished_jobs(records)
+  out <- list(models = character(0), jobs = character(0), unknown = character(0))
+  for (r in Filter(function(r) identical(r$event, "launched"), records)) {
+    ids <- as.character(unlist(r$job_ids))
+    kinds <- as.character(unlist(r$kinds))
+    todo <- which(!ids %in% finished & kinds %in% c("fit", "resume"))
+    if (length(todo) == 0L) next
+    path <- plan_path(r$plan_id)
+    plan_jobs <- if (file.exists(path)) jobs_of_plan(path) else list()
+    for (i in todo) {
+      same <- length(plan_jobs) >= i && identical(plan_jobs[[i]]$kind, kinds[[i]])
+      model <- if (same) job_model(as.character(unlist(plan_jobs[[i]]$args))) else NA_character_
+      if (is.na(model)) {
+        out$unknown <- c(out$unknown, ids[[i]])
+      } else {
+        out$models <- c(out$models, model)
+        out$jobs <- c(out$jobs, ids[[i]])
+      }
+    }
+  }
+  out
+}
+
+
+jobs_of_plan <- function(path) tryCatch(jsonlite::fromJSON(path, simplifyVector = FALSE)$jobs, error = function(e) list())
+
+
 cmd_promote <- function(args) {
   aws_assert_role()
-  res <- promote_fits(include_sensitivity = "--include-sensitivity" %in% args)
-  say(sprintf("%d promoted, %d replaced (stale same-name copy, source strictly newer), %d kept (inputs/fit/ copy not older).",
-              sum(res$status == "promoted"), sum(res$status == "replaced"), sum(res$status == "exists")))
-  for (i in seq_len(nrow(res))) {
-    say(sprintf("  %-9s %s", res$status[[i]], res$file[[i]]))
-    if (res$status[[i]] != "replaced") next
-    say(sprintf("            replaced inputs/fit/%s (modified %s) with results/fit/ copy (modified %s)",
-                res$file[[i]], res$dst_modified[[i]], res$src_modified[[i]]))
-    ledger_append("promote_replaced", "promote", list(file = res$file[[i]], old_modified = res$dst_modified[[i]],
-                                                      new_modified = res$src_modified[[i]]))
+  replace <- "--replace-newer" %in% args
+  busy <- if (replace) unfinished_fit_models() else list(models = character(0), jobs = character(0), unknown = character(0))
+  log_replace <- function(file, old, new) {
+    ledger_append("promote_replaced", "promote", list(file = file, old_modified = old, new_modified = new))
   }
+  res <- promote_fits(include_sensitivity = "--include-sensitivity" %in% args, replace_newer = replace,
+                      busy = busy,
+                      on_replace = log_replace)
+  count <- function(s) sum(res$status == s)
+  say(sprintf("%d promoted, %d replaced, %d kept (inputs/fit/ copy not older), %d stale, %d blocked.",
+              count("promoted"), count("replaced"), count("exists"), count("stale"), count("blocked")))
+  for (i in seq_len(nrow(res))) {
+    st <- res$status[[i]]
+    say(sprintf("  %-9s %s", st, res$file[[i]]))
+    times <- sprintf("results/fit modified %s, inputs/fit modified %s", res$src_modified[[i]], res$dst_modified[[i]])
+    if (st == "replaced") say("            replaced inputs/fit/", res$file[[i]], " (", times, ")")
+    if (st == "stale") say("            stale: newer source in results/fit (", times, ")")
+    if (st == "blocked") say("            refused: ", res$note[[i]])
+  }
+  if (count("stale") > 0L) say("Stale copies were left alone. If the newer results/fit file is the one you want, re-run with --replace-newer.")
 }
 
 

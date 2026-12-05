@@ -285,25 +285,48 @@ test_that("promote: latest date per model, sensitivity fits excluded unless aske
 })
 
 
-test_that("promote: a stale same-name inputs copy is replaced only when the results object is strictly newer", {
-  # Why: a spot retry checkpoints to inputs/fit/<same name>; the newer results file must win, an older one never may.
-  s3 <- local_cloud_env()
+test_that("promote: a newer same-name source is stale by default; --replace-newer replaces it unless the model has an unfinished job", {
+  # Why: overwriting inputs/fit is unrecoverable for the agent, so it needs a flag, a strictly newer source and no running job.
+  local_cloud_env()
+  cp <- call_recorder()
+  local_mocks(aws_s3_cp = function(src, dst) { cp$fn(src, dst); invisible(NULL) })
+  copies <- function() Filter(function(cl) startsWith(cl[[1]], "s3://"), cp$calls())   # the rest is ledger mirroring
   ls_df <- function(k, t) data.frame(key = k, size = 1, last_modified = t)
   listing <- function(src_time) function(prefix) {
     if (prefix == "results/fit/") ls_df("results/fit/260301_m1.rds", src_time) else ls_df("inputs/fit/260301_m1.rds", "2026-12-01T10:00:00+00:00")
   }
   local_mocks(aws_s3_ls = listing("2026-12-02T09:30:00.000Z"))
-  res <- promote_fits()
-  expect_equal(res$status, "replaced")
+
   out <- utils::capture.output(cmd_promote(character(0)))
+  expect_equal(length(copies()), 0L)
+  expect_true(any(grepl("stale: newer source in results/fit", out, fixed = TRUE)))
+  expect_true(any(grepl("--replace-newer", out, fixed = TRUE)))
+
+  # An unfinished resume job of the same model (matched through the plan args) blocks the replacement.
+  plan <- plan_create(parse_plan_args(c("resume", "--resume", "260301_m1.rds")), now = T0)
+  ledger_append("launched", plan$id, list(job_ids = "job-zzzz9999", kinds = "resume"))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(length(copies()), 0L)
+  expect_true(any(grepl("refused: unfinished job(s) job-zzzz9999 for model m1", out, fixed = TRUE)))
+
+  ledger_append("finished", plan$id, list(job_id = "job-zzzz9999", kind = "resume", status = "SUCCEEDED", runtime_hours = 1))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(unlist(copies()[[1]]), c("s3://jon-nir/paf-models/results/fit/260301_m1.rds", "s3://jon-nir/paf-models/inputs/fit/260301_m1.rds"))
   expect_true(any(grepl("replaced inputs/fit/260301_m1.rds", out, fixed = TRUE)))
   ev <- Filter(function(r) identical(r$event, "promote_replaced"), ledger_read())
-  expect_equal(ev[[1]]$file, "260301_m1.rds")
+  expect_equal(c(ev[[1]]$file, ev[[1]]$old_modified), c("260301_m1.rds", "2026-12-01T10:00:00+00:00"))
 
-  local_mocks(aws_s3_ls = listing("2026-11-30T09:30:00+00:00"))
-  expect_equal(promote_fits()$status, "exists")
-  local_mocks(aws_s3_ls = listing("garbage"))
-  expect_equal(promote_fits()$status, "exists")
+  # An unfinished job whose plan is gone cannot be matched to a model: refuse (safe direction).
+  ledger_append("launched", "deadbeef00", list(job_ids = "job-yyyy8888", kinds = "fit"))
+  out <- utils::capture.output(cmd_promote("--replace-newer"))
+  expect_equal(length(copies()), 1L)
+  expect_true(any(grepl("cannot tell which model", out, fixed = TRUE)))
+
+  # Equal or older or unparsable source: kept even with the flag.
+  for (t in c("2026-12-01T10:00:00+00:00", "2026-11-30T09:30:00+00:00", "garbage")) {
+    local_mocks(aws_s3_ls = listing(t))
+    expect_equal(promote_fits(replace_newer = TRUE)$status, "exists")
+  }
 })
 
 
