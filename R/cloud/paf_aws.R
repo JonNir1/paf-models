@@ -7,7 +7,7 @@
 #'        [--market spot|on-demand] [--env NAME=VALUE]...
 #'   launch <plan-id>                         re-validate, then submit
 #'   status [plan-id|job-id]
-#'   logs <job-id> [--tail N]
+#'   logs <job-id> [--tail N] [--attempt K]   last attempt by default; K is 1-based
 #'   terminate <job-id|plan-id>
 #'   cost                                     month-to-date vs budget
 #'   sync <kind>                              S3 results -> main checkout outputs/
@@ -132,15 +132,46 @@ cmd_status <- function(args) {
 }
 
 
+#' Attempts of a job as list(stream, reason) in order; a job without attempts[] is one attempt.
+job_attempts <- function(job) {
+  att <- or_default(job$attempts, list())
+  if (length(att) == 0L) return(list(list(stream = job$container$logStreamName, reason = job$statusReason)))
+  lapply(att, function(a) list(stream = a$container$logStreamName, reason = or_default(a$statusReason, a$container$reason)))
+}
+
+
+#' Attempt (1-based) to show: `--attempt K`, default the last; errors on an invalid K.
+choose_attempt <- function(args, n) {
+  if (!"--attempt" %in% args) return(n)
+  k <- suppressWarnings(parse_int_arg(args, "--attempt"))
+  if (is.null(k) || is.na(k) || k < 1L || k > n) {
+    stop(sprintf("--attempt must be an integer from 1 to %d (this job has %d attempt(s))", n, n), call. = FALSE)
+  }
+  k
+}
+
+
 cmd_logs <- function(args) {
   aws_assert_role()
-  if (length(args) < 1L || !grepl(JOB_ID_REGEX, args[[1]])) stop("usage: logs <job-id> [--tail N]", call. = FALSE)
+  usage <- "usage: logs <job-id> [--tail N] [--attempt K]"
+  if (length(args) < 1L || !grepl(JOB_ID_REGEX, args[[1]])) stop(usage, call. = FALSE)
   tail <- parse_int_arg(args, "--tail")
   tail <- if (is.null(tail) || is.na(tail)) 50L else min(max(tail, 1L), 1000L)
   job <- aws_describe_jobs(args[[1]])[[1]]
-  stream <- job$container$logStreamName
-  if (is.null(stream)) stop("Job has no log stream yet (not started?)", call. = FALSE)
-  cat(redact_aws_text(aws_log_events(stream, tail)), sep = "\n")
+  attempts <- job_attempts(job)
+  k <- choose_attempt(args, length(attempts))
+  say(sprintf("Job %s: %d attempt(s), showing attempt %d%s", args[[1]], length(attempts), k,
+              if (length(attempts) > 1L) " (use --attempt K for another)" else ""))
+  for (i in seq_along(attempts)) {
+    reason <- attempts[[i]]$reason
+    say(sprintf("  %s attempt %d: %s%s", if (i == k) ">" else " ", i,
+                if (is.null(attempts[[i]]$stream)) "no log stream" else "log stream",
+                if (is.null(reason)) "" else paste0(", ", substr(redact_aws_text(reason), 1L, 120L))))
+  }
+  stream <- attempts[[k]]$stream
+  if (is.null(stream)) stop(sprintf("Attempt %d has no log stream (not started?)", k), call. = FALSE)
+  cat(redact_aws_text(aws_log_events(stream, tail)), sep = "
+")
 }
 
 

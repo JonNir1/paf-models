@@ -234,6 +234,21 @@ test_that("finished: every attempt is costed (with overhead each), once per job 
 })
 
 
+test_that("logs: last attempt by default, --attempt K picks that attempt's stream, invalid K is refused", {
+  # Why: a reclaimed spot attempt's CloudWatch stream was unreachable; the choice must be explicit and bounded.
+  local_cloud_env()
+  streams <- character(0)
+  local_mocks(aws_describe_jobs = function(ids) list(fake_job(list(c(0, 2), c(3, 7)))),
+              aws_log_events = function(stream, tail) { streams <<- c(streams, stream); "line" })
+  out <- utils::capture.output(cmd_logs("job-aaaa1111"))
+  expect_equal(streams, "paf/default/s3")
+  expect_match(out[[1]], "2 attempt(s), showing attempt 2", fixed = TRUE)
+  utils::capture.output(cmd_logs(c("job-aaaa1111", "--attempt", "1")))
+  expect_equal(streams[[2]], "paf/default/s0")
+  for (bad in c("0", "3", "x")) expect_error(cmd_logs(c("job-aaaa1111", "--attempt", bad)), "--attempt must be")
+})
+
+
 test_that("promote: latest date per model, sensitivity fits excluded unless asked, existing inputs never overwritten", {
   # Why: promoting the wrong fit silently changes every downstream resume/recovery/PPC input.
   keys <- c("260101_m1.rds", "260301_m1.rds", "260201_m1_extended.rds", "260101_m2.rds", "260401_m2_sd2.rds", "log_fit_m1.txt")
