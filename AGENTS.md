@@ -109,7 +109,7 @@ Each analysis lives on its own branch, with its step-by-step plan in that branch
 ## Critical gotchas
 
 - **Wrong cwd silently fails** on the first `source("R/config.R")`. Always run from repo root.
-- **Check fit logs, not stdout**: `fit_cloud.R` wraps fits in `tryCatch`; `outputs/models/fit/log_fit_<name>.txt` is authoritative for run status.
+- **Check fit logs, not stdout**: `fit_cloud.R` wraps fits in `tryCatch`; `outputs/models/fit/log_fit_<name>.txt` is authoritative for run status. It is append-only across runs (spot retries, `--resume`): each run starts with a `===== RUN START =====` header and ends with a `===== RUN SUMMARY =====` block, so read the bottom; a header with no summary after it means the run was killed (e.g. spot reclaim).
 - **`CONSTANTS = c(sv = log(1))`** in `R/fit/fit_config.R` is the LBA **identifiability anchor** — never remove or alter it.
 - **NEVER call `EMC2::update2version()` on these fits**: it targets pre-3.2.0 objects and truncates `attr(dadm, "expand")` to ~1/4 of trials. Fits from 3.4.1 work under 3.5.0 unchanged.
 - **Local R library**: rely on `R_LIBS_USER` (`$HOME/R_library/4.5`); never add `.libPaths(file.path(Sys.getenv("USERPROFILE"), "R", "library"))` to test or script files. Eval/build/checks can run locally; heavy MCMC belongs on AWS Batch.

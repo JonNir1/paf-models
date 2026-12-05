@@ -12,6 +12,16 @@
 #' scripts/run_fit.sh). The hook is a no-op when those are unset, so this script
 #' also runs locally for testing (outputs stay under outputs/models/fit/).
 #'
+#' Fit log: APPENDED across runs (spot retries, --resume), never truncated. Each
+#' run opens with a "===== RUN START <UTC> =====" header (model, mode, job,
+#' attempt, git sha, criteria and loop settings) and ends with a fixed-format
+#' "===== RUN SUMMARY <UTC> =====" block (status, runs_in_log, wall, tries,
+#' sample iters, Rhat/ESS per group, worst mu params, output); read only the
+#' bottom of the log. The summary is written BEFORE the final log upload. A run
+#' killed by SIGTERM (spot reclaim) writes no summary: a RUN START header with
+#' no RUN SUMMARY after it marks an interrupted run. On a retry, scripts/run_fit.sh
+#' fetches the previous log from the results prefix before this script starts.
+#'
 #' For purely local interactive use you do NOT need this script -- just call
 #' fit_to_convergence(emc, ...) directly (see README).
 #'
@@ -49,7 +59,7 @@ set.seed(RNG_SEED)
   cp_cmd      <- Sys.getenv("CP_CMD",      unset = "")
   dest_prefix <- Sys.getenv("DEST_PREFIX", unset = "")
   if (!nzchar(cp_cmd) || !nzchar(dest_prefix)) return(invisible(NULL))
-  for (f in c(rds_path, log_path))
+  for (f in c(rds_path, log_path))   # rds_path may be NULL (log-only upload)
     system(paste(cp_cmd, shQuote(f), paste0(dest_prefix, "/")), wait = TRUE)
 }
 
@@ -94,12 +104,6 @@ save_path <- file.path(MODELS_FIT_DIR, sprintf("%s_%s.rds", run_date, out_name))
 log_file  <- model_log_path(out_name, MODELS_FIT_DIR)
 
 dir.create(dirname(log_file), recursive = TRUE, showWarnings = FALSE)
-cat("", file = log_file, append = FALSE)
-log_msg(sprintf("===== FIT: %s (%s) =====", out_name,
-                if (!is.null(model_script)) "fresh" else "resume"),
-        log_file, console_print = TRUE)
-log_config_variables(FIT_CONFIG_FILE, log_file)
-log_msg(sprintf("EMC2 version: %s", emc_version()), log_file)
 
 # --- Build convergence_criteria from the profile + overrides ---
 convergence_criteria <- default_convergence_criteria(profile)
@@ -109,7 +113,33 @@ max_tries  <- if (!is.null(max_tries_over))  max_tries_over  else MAX_TRIES
 batch_size <- if (!is.null(batch_size_over)) batch_size_over else STEP_SIZE
 save_every <- if (!is.null(save_every_over)) save_every_over else SAVE_EVERY
 
-result <- tryCatch({
+run_started <- Sys.time()
+job_id      <- Sys.getenv("AWS_BATCH_JOB_ID", unset = "local")
+attempt     <- suppressWarnings(as.integer(Sys.getenv("AWS_BATCH_JOB_ATTEMPT", unset = "1")))
+if (is.na(attempt)) attempt <- 1L
+git_sha     <- Sys.getenv("PAF_GIT_SHA", unset = NA_character_)
+if (!is.na(git_sha) && !nzchar(git_sha)) git_sha <- NA_character_
+
+criteria_str <- paste(vapply(setdiff(names(convergence_criteria), "num_samples"), function(k)
+  sprintf("%s(rhat<%s, ess>%s)", k, convergence_criteria[[k]]$max_rhat, convergence_criteria[[k]]$min_ess),
+  character(1)), collapse = "; ")
+write_run_header(log_file, list(
+  model      = out_name,
+  mode       = if (!is.null(model_script)) "fresh" else paste("resume", resume_rds),
+  job        = job_id,
+  attempt    = attempt,
+  git_sha    = git_sha,
+  profile    = profile,
+  criteria   = sprintf("num_samples>=%d; %s", convergence_criteria$num_samples, criteria_str),
+  fit_loop   = sprintf("max_tries=%d, batch_size=%d, save_every=%d", max_tries, batch_size, save_every)))
+log_msg(sprintf("===== FIT: %s (%s) =====", out_name,
+                if (!is.null(model_script)) "fresh" else "resume"),
+        log_file, console_print = TRUE)
+log_config_variables(FIT_CONFIG_FILE, log_file)
+log_msg(sprintf("EMC2 version: %s", emc_version()), log_file)
+
+error_message <- NULL
+fit <- tryCatch({
   if (!is.null(model_script)) {
     log_msg(sprintf("Loading data from raw CSVs in: %s", DATA_DIR), log_file, console_print = TRUE)
     clean_data <- load_model_data(model_script)
@@ -136,11 +166,17 @@ result <- tryCatch({
     log_file             = log_file,
     append_log           = TRUE
   )
-  "COMPLETE"
 }, error = function(e) {
   log_error(e, log_file, context = sprintf("fit_to_convergence('%s')", out_name))
-  "ERROR"
+  error_message <<- conditionMessage(e)
+  NULL
 })
 
-log_msg(sprintf("===== %s: %s =====", out_name, result), log_file, console_print = TRUE)
-if (identical(result, "ERROR")) quit(status = 1)
+log_msg(sprintf("===== %s: %s =====", out_name, if (is.null(error_message)) "COMPLETE" else "ERROR"),
+        log_file, console_print = TRUE)
+
+# Summary first, then the final log upload, so the summary reaches durable storage.
+finish_run(log_file, out_name, fit, error_message, convergence_criteria,
+           started_at = run_started, job = job_id, attempt = attempt,
+           output = basename(save_path), post_save_hook = .cloud_hook)
+if (!is.null(error_message)) quit(status = 1)

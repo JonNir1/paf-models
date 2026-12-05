@@ -150,6 +150,16 @@ save_model <- function(model, name, dir_path, date_prefix = NULL) {
 }
 
 
+#' The `n` largest finite Rhats of a check() block, named by parameter (NULL
+#' when none are finite). Used for the run summary's worst-parameter line.
+.worst_rhat <- function(chk, token, n = 5L) {
+  r <- check_block_values(chk, token, 1)
+  r <- r[is.finite(r)]
+  if (length(r) == 0L) return(NULL)
+  head(r[order(r, decreasing = TRUE)], n)
+}
+
+
 # -------------------------
 #' Check convergence against a generic, per-group `convergence_criteria`.
 #'
@@ -169,7 +179,8 @@ save_model <- function(model, name, dir_path, date_prefix = NULL) {
 #'   fit_to_convergence(), not Rhat/ESS).
 #'   A gated group with any non-finite Rhat/ESS (or none at all) is NOT converged.
 #' @return List with `converged` (overall boolean) and `groups` (per-group list
-#'   of max_rhat, min_ess, thresholds, and per-group `converged`).
+#'   of max_rhat, min_ess, worst_rhat (largest Rhats by parameter), thresholds, and
+#'   per-group `converged`).
 check_convergence <- function(model, convergence_criteria) {
   group_keys <- setdiff(names(convergence_criteria), "num_samples")
   if (length(group_keys) == 0L)
@@ -199,6 +210,7 @@ check_convergence <- function(model, convergence_criteria) {
     groups[[key]] <- list(
       max_rhat     = de$max_rhat,
       min_ess      = de$min_ess,
+      worst_rhat   = .worst_rhat(chk, tokens[[i]]),
       max_rhat_thr = spec$max_rhat,
       min_ess_thr  = spec$min_ess,
       converged    = converged
@@ -494,4 +506,60 @@ fit_to_convergence <- function(emc,
 model_log_path <- function(name, models_dir = MODELS_FIT_DIR) {
   base <- tools::file_path_sans_ext(basename(name))
   file.path(models_dir, paste0("log_fit_", base, ".txt"))
+}
+
+
+# -------------------------
+#' Diagnostics for every group (mu, alpha, sigma2, correlation) for the run
+#' summary. Reuses check_convergence(): groups missing from `convergence_criteria`
+#' get non-binding thresholds (Inf / 0), so they read as descriptive.
+#' @return list(groups, worst_mu), or NULL when the check itself fails (the
+#'   summary must never turn a finished run into an error).
+run_summary_diagnostics <- function(model, convergence_criteria) {
+  cc <- list(num_samples = 1L)
+  for (key in c("mu", "alpha", "sigma2", "correlation")) {
+    spec <- convergence_criteria[[key]]
+    cc[[key]] <- if (is.null(spec)) list(max_rhat = Inf, min_ess = 0) else spec
+  }
+  cv <- tryCatch(check_convergence(model, cc), error = function(e) NULL)
+  if (is.null(cv)) return(NULL)
+  list(groups = cv$groups, worst_mu = cv$groups$mu$worst_rhat)
+}
+
+
+# -------------------------
+#' Close a fit run: append the RUN SUMMARY block, THEN upload the log.
+#'
+#' The summary is written before `post_save_hook` runs, so the copy that reaches
+#' durable storage includes it. The hook gets `rds_path = NULL` (the rds was
+#' already synced by the last checkpoint/final save), so only the log moves.
+#'
+#' @param result    fit_to_convergence() return value, or NULL after an error.
+#' @param error_message Message of the caught error (status ERROR when non-NULL).
+#' @param started_at POSIXct start of this run (for the wall-time line).
+finish_run <- function(log_file, model_name, result, error_message = NULL,
+                       convergence_criteria, started_at, job = "local", attempt = 1L,
+                       output = NA_character_, post_save_hook = NULL) {
+  status <- if (!is.null(error_message)) "ERROR"
+            else if (isTRUE(result$converged)) "CONVERGED" else "NOT_CONVERGED"
+  diag <- if (is.null(result$model)) NULL else run_summary_diagnostics(result$model, convergence_criteria)
+
+  lines <- format_run_summary(
+    model        = model_name,
+    status       = status,
+    error_message = error_message,
+    runs_in_log  = count_run_starts(log_file),
+    job          = job,
+    attempt      = attempt,
+    wall_hours   = as.numeric(difftime(Sys.time(), started_at, units = "hours")),
+    tries        = if (is.null(result)) NA_integer_ else result$n_tries,
+    sample_iters = if (is.null(result$model)) NA_integer_ else .sample_iters(result$model),
+    groups       = diag$groups,
+    worst_mu     = diag$worst_mu,
+    output       = output)
+  cat(lines, "", sep = "\n", file = log_file, append = TRUE)
+  cat(lines, sep = "\n")
+
+  if (!is.null(post_save_hook)) post_save_hook(NULL, log_file)
+  invisible(lines)
 }
