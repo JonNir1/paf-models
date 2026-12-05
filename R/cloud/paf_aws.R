@@ -224,13 +224,16 @@ cmd_sync <- function(args) {
 }
 
 
-#' Model a fit/resume job writes, from its plan args (`--resume <file>.rds` or `--model-script <path>`); NA if unknown.
+#' Model (plus `--suffix`) a fit/resume job writes, from its plan args (`--resume <file>.rds` or
+#' `--model-script <path>`); NA if unknown. fit_cloud.R names its output `<model><suffix>`.
 job_model <- function(args) {
   resume <- parse_str_arg(args, "--resume")
-  if (!is.null(resume)) return(fit_file_model(basename(resume)))
   script <- parse_str_arg(args, "--model-script")
-  if (is.null(script)) return(NA_character_)
-  tryCatch(model_script_name(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), script)), error = function(e) NA_character_)
+  base <- if (!is.null(resume)) fit_file_model(basename(resume)) else if (!is.null(script)) {
+    tryCatch(model_script_name(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), script)), error = function(e) NA_character_)
+  } else NA_character_
+  if (is.na(base)) return(NA_character_)
+  paste0(base, or_default(parse_str_arg(args, "--suffix"), ""))
 }
 
 

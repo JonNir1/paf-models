@@ -149,10 +149,11 @@ promote_fits <- function(include_sensitivity = FALSE, replace_newer = FALSE,
         next
       }
       model <- fit_file_model(name)
-      if (length(busy$unknown) > 0L || model %in% busy$models) {
+      hit <- startsWith(model, busy$models)   # prefix match: over-blocking (e.g. an unseen suffix) is the safe direction
+      if (length(busy$unknown) > 0L || any(hit)) {
         status[[i]] <- "blocked"
-        note[[i]] <- if (model %in% busy$models) {
-          sprintf("unfinished job(s) %s for model %s", paste(busy$jobs[busy$models == model], collapse = ", "), model)
+        note[[i]] <- if (any(hit)) {
+          sprintf("unfinished job(s) %s for model %s", paste(busy$jobs[hit], collapse = ", "), model)
         } else {
           sprintf("cannot tell which model unfinished job(s) %s write (plan or script unreadable); run status, then retry",
                   paste(busy$unknown, collapse = ", "))

@@ -322,6 +322,25 @@ test_that("promote: a newer same-name source is stale by default; --replace-newe
   expect_equal(length(copies()), 1L)
   expect_true(any(grepl("cannot tell which model", out, fixed = TRUE)))
 
+  # A running suffixed job writes <model><suffix>, and a --model-script job is resolved via its MODEL_NAME.
+  local_cloud_env()
+  repo <- withr::local_tempdir()
+  dir.create(file.path(repo, "R", "fit"), recursive = TRUE)
+  writeLines('MODEL_NAME <- "mq"', file.path(repo, "R", "fit", "mq.R"))
+  withr::local_envvar(PAF_REPO_ROOT = repo)
+  two <- ls_df(c("results/fit/260301_m1_sd2.rds", "results/fit/260301_mq.rds"), "2026-12-02T09:30:00+00:00")
+  local_mocks(aws_s3_ls = function(prefix) if (prefix == "results/fit/") two else
+    ls_df(sub("results", "inputs", two$key), "2026-12-01T10:00:00+00:00"))
+  p1 <- plan_create(parse_plan_args(c("resume", "--resume", "260301_m1.rds", "--suffix", "_sd2")), now = T0)
+  ledger_append("launched", p1$id, list(job_ids = "job-sfx00001", kinds = "resume"))
+  p2 <- plan_create(parse_plan_args(c("fit", "--model-script", "R/fit/mq.R")), now = T0)
+  ledger_append("launched", p2$id, list(job_ids = "job-scr00002", kinds = "fit"))
+  busy <- unfinished_fit_models()
+  expect_setequal(busy$models, c("m1_sd2", "mq"))
+  res <- promote_fits(include_sensitivity = TRUE, replace_newer = TRUE, busy = busy)
+  expect_equal(res$status, c("blocked", "blocked"))
+  expect_equal(length(Filter(function(cl) startsWith(cl[[1]], "s3://"), cp$calls())), 1L)   # no new copy
+
   # Equal or older or unparsable source: kept even with the flag.
   for (t in c("2026-12-01T10:00:00+00:00", "2026-11-30T09:30:00+00:00", "garbage")) {
     local_mocks(aws_s3_ls = listing(t))
