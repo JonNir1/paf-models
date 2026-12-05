@@ -226,11 +226,16 @@ test_that("finished: every attempt is costed (with overhead each), once per job 
   expect_equal(ev[[1]]$attempt_hours, c(2, 4))
   expect_equal(ev[[1]]$est_actual_cost_usd, (6 + 0.2) * 0.30)
 
+  partial <- fake_job(list(c(0, 1), c(2, 3)), id = "job-cccc3333")
+  partial$attempts[[1]]$startedAt <- NULL   # an attempt that never started is skipped, not a crash
+  record_finished(list(partial))
+  expect_equal(ledger_read()[[2]]$n_attempts, 1L)
+
   bare <- fake_job(list(c(0, 1)), id = "job-bbbb2222")
   bare$attempts <- list()   # no attempts[]: job-level times are used
   record_finished(list(bare))
-  expect_equal(ledger_read()[[2]]$n_attempts, 1L)
-  expect_equal(ledger_median_hours("fit"), mean(c(6, 1)))
+  expect_equal(ledger_read()[[3]]$n_attempts, 1L)
+  expect_equal(ledger_median_hours("fit"), median(c(6, 1, 1)))
 })
 
 
@@ -246,6 +251,15 @@ test_that("logs: last attempt by default, --attempt K picks that attempt's strea
   utils::capture.output(cmd_logs(c("job-aaaa1111", "--attempt", "1")))
   expect_equal(streams[[2]], "paf/default/s0")
   for (bad in c("0", "3", "x")) expect_error(cmd_logs(c("job-aaaa1111", "--attempt", bad)), "--attempt must be")
+
+  # A running retry: attempts[] holds only the stopped attempt 1; the live stream is job-level only.
+  running <- fake_job(list(c(0, 2)), status = "RUNNING")
+  running$container$logStreamName <- "paf/default/live"
+  local_mocks(aws_describe_jobs = function(ids) list(running))
+  out <- utils::capture.output(cmd_logs("job-aaaa1111"))
+  expect_equal(streams[[length(streams)]], "paf/default/live")
+  expect_match(out[[1]], "2 attempt(s), showing attempt 2", fixed = TRUE)
+  expect_true(any(grepl("attempt 2: log stream, running", out, fixed = TRUE)))
 })
 
 

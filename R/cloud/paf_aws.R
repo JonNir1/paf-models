@@ -133,11 +133,20 @@ cmd_status <- function(args) {
 }
 
 
-#' Attempts of a job as list(stream, reason) in order; a job without attempts[] is one attempt.
+#' Attempts of a job as list(stream, reason, current) in order; a job without attempts[] is one attempt.
+#'
+#' Batch adds an `attempts[]` entry only when an attempt stops, so the live attempt of a running
+#' retry shows up only as `container.logStreamName`; it is appended as a current attempt.
 job_attempts <- function(job) {
   att <- or_default(job$attempts, list())
-  if (length(att) == 0L) return(list(list(stream = job$container$logStreamName, reason = job$statusReason)))
-  lapply(att, function(a) list(stream = a$container$logStreamName, reason = or_default(a$statusReason, a$container$reason)))
+  if (length(att) == 0L) return(list(list(stream = job$container$logStreamName, reason = job$statusReason, current = FALSE)))
+  out <- lapply(att, function(a) list(stream = a$container$logStreamName, reason = or_default(a$statusReason, a$container$reason),
+                                      current = FALSE))
+  live <- job$container$logStreamName
+  if (!is.null(live) && !identical(live, out[[length(out)]]$stream)) {
+    out[[length(out) + 1L]] <- list(stream = live, reason = NULL, current = TRUE)
+  }
+  out
 }
 
 
@@ -165,8 +174,9 @@ cmd_logs <- function(args) {
               if (length(attempts) > 1L) " (use --attempt K for another)" else ""))
   for (i in seq_along(attempts)) {
     reason <- attempts[[i]]$reason
-    say(sprintf("  %s attempt %d: %s%s", if (i == k) ">" else " ", i,
+    say(sprintf("  %s attempt %d: %s%s%s", if (i == k) ">" else " ", i,
                 if (is.null(attempts[[i]]$stream)) "no log stream" else "log stream",
+                if (attempts[[i]]$current) ", running" else "",
                 if (is.null(reason)) "" else paste0(", ", substr(redact_aws_text(reason), 1L, 120L))))
   }
   stream <- attempts[[k]]$stream
