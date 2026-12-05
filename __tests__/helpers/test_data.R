@@ -223,6 +223,15 @@ test_that("load_data: inconsistent raw data stops with a named error", {
   for (cs in cases) expect_error(load_quiet(cs$dir), cs$pattern)
 })
 
+test_that("load_data: a column empty for 1000+ rows then numeric parses without warning", {
+  # Regression: readr's default guess_max = 1000 typed such a column logical and warned.
+  exp2 <- raw_experiment(2)[rep(1:5, 220), ]
+  exp2$fixation_onset_fix7 <- NA_real_
+  exp2$fixation_onset_fix7[1051] <- 1272
+  out <- expect_no_warning(load_quiet(write_raw_data(exp2 = exp2)))
+  expect_equal(nrow(out), 884)
+})
+
 test_that("load_data: missing data_dir or an inverted RT range throws error", {
   expect_error(load_data(data_dir = file.path(tempdir(), "no_such_dir")), "not found")
   expect_error(load_data(data_dir = tempdir(), min_rt = 0.8, max_rt = 0.2), "Invalid range")

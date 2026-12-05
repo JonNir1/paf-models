@@ -143,7 +143,19 @@ TargetAtLoc <- function(df) {
   path <- file.path(data_dir, sprintf("exp%d", exp_id), sprintf("Exp%d_clean.csv", exp_id))
   if (!file.exists(path)) stop(sprintf("Raw data file not found: %s", path))
 
-  raw <- read_csv(path, show_col_types = FALSE)
+  # Guess types from every row: a column empty in the first 1000 rows would
+  # otherwise be guessed logical and silently turn later numbers into NA.
+  raw <- read_csv(path, show_col_types = FALSE, guess_max = Inf)
+  issues <- readr::problems(raw)
+  if (nrow(issues) > 0) {
+    shown <- utils::head(issues, 3)
+    stop(sprintf(
+      "%d CSV parsing problem(s) in %s; first: %s",
+      nrow(issues), path,
+      paste(sprintf("row %s col %s (expected %s, got '%s')",
+                    shown$row, shown$col, shown$expected, shown$actual),
+            collapse = "; ")))
+  }
 
   # Normalise block column (Exp1: "Block", Exp2: "block_number")
   if ("Block" %in% names(raw))        raw <- rename(raw, block = Block)
