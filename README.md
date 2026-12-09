@@ -255,6 +255,8 @@ goodness-of-fit, and posterior predictive checks) is preserved:
 
 - **Branch `analysis1`** - a complete, runnable snapshot (its own CI guards the old models). Revert with `git checkout analysis1`.
 - **Tag `analysis1-v1.0`** - an immutable marker of that state.
+- **S3 `s3://jon-nir/paf-models/archive/analysis1/`** - its fits, evaluation outputs and documents
+  (index in `manifest.csv`). These are no longer kept in the local `outputs/`.
 
 It includes the old two-phase fitting pipeline (`fit_initial.R` + `fit_extend_{local,cloud}.R`,
 superseded here by `fit_to_convergence()`), the five model definitions, and their model-specific
