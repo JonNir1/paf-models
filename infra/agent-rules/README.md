@@ -15,7 +15,7 @@ IAM (`infra/iam/paf-agent-permission-set.json`) and the Batch compute/budget cap
 | Edits to `scripts/paf-aws.ps1` or `R/cloud/` | ask | force_ask |
 | Raw `aws`/`sam`/`cdk`/`eksctl`, AWS SDKs, or `~/.aws` / `AWS_*` credential reads | deny | deny |
 | `Rscript`/`R` running `R/cloud/` or `paf_aws.R` directly (bypassing the shim) | ask | force_ask |
-| `scripts/paf-aws.ps1 whoami/plan/status/logs/cost/sync`, alone on one line | allow | allow |
+| `scripts/paf-aws.ps1 whoami/plan/status/logs/cost/sync/ls/get`, alone on one line | allow | allow |
 | `scripts/paf-aws.ps1 launch/terminate/promote` | ask | force_ask |
 | `paf-aws.ps1` in a compound or multi-line command, or an unknown subcommand | ask | force_ask |
 | Wrapper files changed since pinned in `.paf-aws/paf-aws.sha256` | deny | deny |
