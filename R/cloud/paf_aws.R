@@ -11,6 +11,10 @@
 #'   terminate <job-id|plan-id>
 #'   cost                                     month-to-date vs budget
 #'   sync <kind>                              S3 results -> main checkout outputs/
+#'   ls [prefix] [--recursive]                key, size, last-modified under s3://jon-nir/paf-models/
+#'                                            (prefix matched like `aws s3 ls`: end it with / for a folder)
+#'   get <key>                                one object -> main checkout outputs/ (a sync kind's folder,
+#'                                            else outputs/s3/<key>); never overwrites
 #'   promote [--include-sensitivity] [--replace-newer]
 #'                                            results/fit -> inputs/fit (latest per model); never overwrites
 #'                                            unless --replace-newer, and then only a same-name copy whose
@@ -224,6 +228,34 @@ cmd_sync <- function(args) {
 }
 
 
+cmd_ls <- function(args) {
+  usage <- "usage: ls [prefix] [--recursive]"
+  recursive <- "--recursive" %in% args
+  rest <- setdiff(args, "--recursive")
+  if (length(rest) > 1L || any(startsWith(rest, "--"))) stop(usage, call. = FALSE)
+  prefix <- if (length(rest) == 1L) s3_project_key(rest[[1]]) else ""   # validate before any AWS call
+  aws_assert_role()
+  res <- aws_s3_ls(prefix, recursive = recursive)
+  is_dir <- is.na(res$size)
+  say(sprintf("%s%s: %d object(s), %d folder(s), %.0f bytes%s", s3_uri(""), prefix, sum(!is_dir), sum(is_dir),
+              sum(res$size, na.rm = TRUE), if (recursive) " (recursive)" else ""))
+  for (i in seq_len(nrow(res))) {
+    say(sprintf("  %-24s %14s  %s", if (is_dir[[i]]) "" else res$last_modified[[i]],
+                if (is_dir[[i]]) "DIR" else sprintf("%.0f", res$size[[i]]), res$key[[i]]))
+  }
+}
+
+
+cmd_get <- function(args) {
+  if (length(args) != 1L || startsWith(args[[1]], "--")) stop("usage: get <key>", call. = FALSE)
+  s3_project_key(args[[1]])   # validate before any AWS call
+  aws_assert_role()
+  res <- get_object(args[[1]])
+  if (res$status == "exists") return(say("Already present, not overwritten: ", res$path))
+  say(sprintf("Downloaded %s (%.0f bytes) -> %s", s3_uri(res$key), res$size, res$path))
+}
+
+
 #' Model (plus `--suffix`) a fit/resume job writes, from its plan args (`--resume <file>.rds` or
 #' `--model-script <path>`); NA if unknown. fit_cloud.R names its output `<model><suffix>`.
 job_model <- function(args) {
@@ -297,7 +329,8 @@ cmd_promote <- function(args) {
 
 
 COMMANDS <- list(whoami = cmd_whoami, plan = cmd_plan, launch = cmd_launch, status = cmd_status, logs = cmd_logs,
-                 terminate = cmd_terminate, cost = cmd_cost, sync = cmd_sync, promote = cmd_promote)
+                 terminate = cmd_terminate, cost = cmd_cost, sync = cmd_sync, ls = cmd_ls, get = cmd_get,
+                 promote = cmd_promote)
 
 
 main <- function(argv) {

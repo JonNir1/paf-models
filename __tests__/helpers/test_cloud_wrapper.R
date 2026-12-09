@@ -373,6 +373,71 @@ test_that("S3 keys: a listing strips the bucket-root prefix exactly once, so syn
 })
 
 
+test_that("ls/get keys: only paf-models/ is reachable, in any spelling; unsafe keys are refused before any AWS call", {
+  # Why: the prefix restriction is the wrapper's own safety contract for ls/get (IAM is the second line, not the first).
+  for (x in c("results/fit/", "paf-models/results/fit/", "s3://jon-nir/paf-models/results/fit/")) {
+    expect_equal(s3_project_key(x), "results/fit/")
+  }
+  for (x in c("paf-models", "paf-models/", "s3://jon-nir/paf-models", "s3://jon-nir/paf-models/")) expect_equal(s3_project_key(x), "")
+  expect_equal(s3_project_key("results/fit/2612"), "results/fit/2612")
+  for (x in c("s3://jon-nir/other/x", "s3://jon-nir/paf-models-old/x", "s3://evil/paf-models/x")) {
+    expect_error(s3_project_key(x), "only s3://jon-nir/paf-models/")
+  }
+  for (x in c("results/../../other", "./x", "results//x", "results//", "a\\b", "C:/x", "a b", "")) expect_error(s3_project_key(x))
+  called <- FALSE
+  local_mocks(aws_assert_role = function() called <<- TRUE)
+  expect_error(cmd_ls("s3://jon-nir/other/"), "only")
+  expect_error(cmd_get("../x"), "unsafe")
+  expect_error(cmd_ls(c("a/", "b/")), "usage")
+  expect_false(called)
+})
+
+
+test_that("ls: the root lists 'paf-models/' (never bare), one level uses a delimiter, folders print as DIR", {
+  # Why: a bare 'paf-models' prefix also matches sibling prefixes (paf-models-old/), and folders have no size/time.
+  seen <- list()
+  local_mocks(aws_assert_role = function() invisible(TRUE),
+              aws_call = function(args, parse = TRUE) {
+                seen[[length(seen) + 1L]] <<- args
+                list(Contents = list(list(Key = "paf-models/README.txt", Size = 12, LastModified = "2026-12-01T10:00:00+00:00")),
+                     CommonPrefixes = list(list(Prefix = "paf-models/results/")))
+              })
+  out <- capture.output(cmd_ls(character(0)))
+  expect_equal(seen[[1]][match("--prefix", seen[[1]]) + 1L], "paf-models/")
+  expect_equal(seen[[1]][match("--delimiter", seen[[1]]) + 1L], "/")
+  expect_match(out[[1]], "s3://jon-nir/paf-models/: 1 object\\(s\\), 1 folder\\(s\\), 12 bytes$")
+  expect_match(out[[2]], "2026-12-01T10:00:00\\+00:00 +12  README\\.txt$")
+  expect_match(out[[3]], "DIR  results/$")
+  capture.output(cmd_ls(c("--recursive", "s3://jon-nir/paf-models/results/fit/")))
+  expect_false("--delimiter" %in% seen[[2]])
+  expect_equal(seen[[2]][match("--prefix", seen[[2]]) + 1L], "paf-models/results/fit/")
+})
+
+
+test_that("get: a sync kind's key lands in its folder, others under outputs/s3/; never overwrites; a missing object copies nothing", {
+  # Why: get writes into the main checkout, where an overwritten fit or eval output is unrecoverable.
+  root <- withr::local_tempdir()
+  cp <- call_recorder()
+  ls_df <- function(k) data.frame(key = k, size = 7, last_modified = "t")
+  local_mocks(aws_s3_cp = cp$fn,
+              aws_s3_ls = function(prefix, recursive = TRUE) ls_df(c(prefix, paste0(prefix, ".bak"))))
+  res <- get_object("s3://jon-nir/paf-models/results/fit/261201_m1.rds", root = root)
+  expect_equal(res$status, "downloaded")
+  expect_equal(res$path, file.path("outputs/models/fit", "261201_m1.rds"))
+  expect_equal(unlist(cp$calls()[[1]])[[1]], "s3://jon-nir/paf-models/results/fit/261201_m1.rds")
+  expect_equal(get_object("inputs/fit/261201_m1.rds", root = root)$path, file.path("outputs", "s3", "inputs/fit/261201_m1.rds"))
+
+  dir.create(file.path(root, "outputs/models/fit"), recursive = TRUE, showWarnings = FALSE)
+  writeLines("keep", file.path(root, "outputs/models/fit/261201_m2.rds"))
+  expect_equal(get_object("results/fit/261201_m2.rds", root = root)$status, "exists")
+  expect_equal(readLines(file.path(root, "outputs/models/fit/261201_m2.rds")), "keep")
+  expect_error(get_object("results/fit/", root = root), "not a folder")
+  local_mocks(aws_s3_ls = function(prefix, recursive = TRUE) ls_df("results/fit/261201_m3.rds.bak"))
+  expect_error(get_object("results/fit/261201_m3.rds", root = root), "No object")
+  expect_equal(length(cp$calls()), 2L)
+})
+
+
 test_that("CLI output: UTF-8 is forced for each call and restored after; non-Latin log text survives", {
   # Why: on Windows the CLI printed in cp1252 and crashed on testthat's spinner glyphs in job logs.
   withr::local_envvar(PYTHONUTF8 = NA, PYTHONIOENCODING = "cp1252")
