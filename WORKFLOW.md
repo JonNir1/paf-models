@@ -54,7 +54,7 @@ orchestrator branch on top of the analysis branch, and the analysis branch on to
   - `analysis1-v1.0`: the archived `model1` to `model5` analysis (branch `analysis1`). **INVALID**: the race clock was cue-locked (README, "Time bases"). The tag was moved on 2026-12-18 to the commit that adds the INVALID banner.
   - `unified-pipeline-v1.0`: the first unified-pipeline `main`, CI-green on all tiers on real EMC2.
   - `v1.1`: EMC2 3.5.0 and the fail-loudly release.
-  - `v1.2`: the clean-slate generic `main` (no model definitions, generic eval knobs) plus the time-base fix. The tag was moved on 2026-12-18 from b521db0 to the fix commit c3334db. That commit has L1 and L2 verified locally only; CI has not been verified on it (the old b521db0 state was CI-green on all tiers on 2026-11-24).
+  - `v1.2`: the clean-slate generic `main` (no model definitions, generic eval knobs) plus the time-base fix. The tag was moved on 2026-12-18 from b521db0 (CI-green on all tiers on 2026-11-24) to the time-base fix. L1, L2, L3 and the image workflow were all green on f1ce003 on 2026-12-18; the tag sits on the docs-only commit that records this.
   - Branch from a tag with `git switch -c <name> <tag>`. Version history: `CHANGELOG.md`.
 
 ## Commands
