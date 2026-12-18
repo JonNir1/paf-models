@@ -1,5 +1,7 @@
 # paf-models
 
+> **Analysis branch.** The primary README is `main`'s (this copy tracks it). Question, models, plan and status of this analysis are in [`ANALYSIS.md`](ANALYSIS.md); commands per step in [`scripts/analysis2_cookbook.md`](scripts/analysis2_cookbook.md); agent briefs in [`scripts/analysis2_agent_briefs.md`](scripts/analysis2_agent_briefs.md). **Status: in progress. The step-1 fits (2026-12-05) used the cue-locked latency as race time and are invalid; they will be refit on the time-base-fixed pipeline.**
+
 Bayesian hierarchical modeling of the **Priority Accumulation Framework (PAF)** theory of visual attention. Saccade-latency data from two visual-search experiments (exp1, exp2) are fit with hierarchical Linear Ballistic Accumulator (LBA) models using R + `EMC2`. On the generic `main`, a third experiment (exp3) is held out for out-of-distribution testing; the `analysis2` branch does not use exp3 (no out-of-distribution step is planned).
 
 A previous analysis (the `model1`–`model5` LBA family, evaluated through step 4.9) is archived; this `analysis2` branch (on top of the generic `main` v1.2) holds analysis 2, the PrevTarget-locus family; see [Analysis plan](#analysis-plan-analysis-2-prevtarget-locus). See [Archived analysis](#archived-analysis).
@@ -222,64 +224,13 @@ logic tests at L1 (mocking the `emc_*` seam) and real-EMC2 coverage at L2 or L3.
 
 ---
 
-## Analysis plan (analysis 2: PrevTarget locus)
-
-> This branch (`analysis2`, built on `main` v1.2) asks through which LBA parameter the previous target's
-> location acts: drift `v` (online rate), threshold distance `B` (head start, equivalently lower caution;
-> PAF predicts `B_PrevTargetAtLocTRUE < 0`) or start-point variability `A` (exploratory), any combination,
-> or none. Rationale, decisions and the prior table live in the local (untracked) notes
-> `docs/analysis2_prevtarget_locus_findings.md` and `docs/analysis2_literature_positioning.md`.
-> Commands for every step: [`scripts/analysis2_cookbook.md`](scripts/analysis2_cookbook.md).
-> Steps marked **STOP** are checkpoints requiring human judgment; *(PI)* marks PI sign-off.
-
-**Data:** exp1 + exp2 pooled, MIXED search trials dropped (`MODEL_DATA_ARGS`), RT window 0.23-1.0 s,
-target repeats kept: 11,971 trials, 42 subjects. `CueAtLoc` is not modeled.
-
-**Models** (`R/fit/pt_*.R`, built by `build_pt_model()` in `R/fit/helpers/pt_family.R`): the 2^3 family
-over `PrevTargetAtLoc` on {`v`, `A`, `B`}. All share `sv ~ TargetAtLoc`, `t0 ~ 1` and `sv = log(1)`.
-
-| Model | `v` | `A` | `B` | Params |
-|---|---|---|---|---|
-| `pt_null` | `TargetAtLoc * SearchDifficulty` | `~ 1` | `~ 1` | 8 |
-| `pt_v` | `TargetAtLoc * SearchDifficulty * PrevTargetAtLoc` | `~ 1` | `~ 1` | 12 |
-| `pt_A` | `TargetAtLoc * SearchDifficulty` | `~ PrevTargetAtLoc` | `~ 1` | 9 |
-| `pt_B` | `TargetAtLoc * SearchDifficulty` | `~ 1` | `~ PrevTargetAtLoc` | 9 |
-| `pt_vA` | `TargetAtLoc * SearchDifficulty * PrevTargetAtLoc` | `~ PrevTargetAtLoc` | `~ 1` | 13 |
-| `pt_vB` | `TargetAtLoc * SearchDifficulty * PrevTargetAtLoc` | `~ 1` | `~ PrevTargetAtLoc` | 13 |
-| `pt_AB` | `TargetAtLoc * SearchDifficulty` | `~ PrevTargetAtLoc` | `~ PrevTargetAtLoc` | 10 |
-| `pt_vAB` | `TargetAtLoc * SearchDifficulty * PrevTargetAtLoc` | `~ PrevTargetAtLoc` | `~ PrevTargetAtLoc` | 14 |
-
-**Selection:** Bayes factor (bridge sampling) primary; PSIS-LOO-CV with Pareto-k secondary; DIC and BPIC
-reported. Priors are directional and hand-set (`PT_INTERCEPT_MU`/`SD`, `PT_PRIOR_MU`/`PT_PRIOR_SD`; at step 0.9 all intercepts and main effects SD 0.5, interactions SD 0.25).
-
-| Step | Description | Where | Status |
-|------|-------------|-------|--------|
-| 0 | **Prior predictive check** per model (`R/eval/prior_predictive.R`) | local | done 2026-11-25 (3 runs) |
-| 0.9 | **STOP**: confirm the prior table | | done 2026-11-25: SDs halved, `t0` mean updated |
-| 1 | **Fit** the 8 models to convergence (`$mu`: Rhat < 1.05, ESS > 500; `$alpha`: Rhat < 1.1, ESS > 400) | cloud | done 2026-12-05: all 8 converged (pt_vAB after a resume), about $11.40 |
-| 1.9 | *Sanity check*: flag severe non-convergence | local | done 2026-12-05: none severe; borderline pt_vAB `A_PrevTar` (mu Rhat 1.046, slow same-direction drift), pt_AB mu ESS 515, pt_v alpha ESS 405; `v_PrevTar` and `B_PrevTar` trade off (r = 0.73-0.78), with `B_PrevTar` > 0 when `v` is in the model: test in step 2 |
-| 2 | **Parameter recovery** from each fit's posterior, simulations truncated to the RT window; includes the truncation bias on `B`, `A`, `t0` and the PrevTar effects | cloud + local | |
-| 2.9 | **STOP *(PI)***: is the `B` locus recoverable; is the truncation bias material (then a custom truncated likelihood); simulation count for step 3 | | |
-| 3 | **Model recovery** 8 x 8 with BF selection (`R/eval/model_recovery.R`) | cloud + local | |
-| 3.9 | **STOP**: confusion matrix; can the BF separate `v`, `B` and `A`? | | |
-| 4 | **Model comparison**: BF (repeated bridge sampling) + prior sensitivity (effect SDs x0.5 and x2, top models); LOO + Pareto-k; DIC/BPIC | cloud + local | |
-| 4.9 | **STOP *(PI)***: model ranking (co-winners allowed) | | |
-| 5 | **Posterior predictive checks** (truncated): per-subject KS + PrevTar x difficulty cells | cloud + local | |
-| 5.9 | **STOP**: interpretation; Phase 2 (cue as a second priority source) decision | | |
-
-**Open:** Phase 2 design (decided when it starts). exp3 / out-of-distribution testing is not planned.
-
-**No forced single winner**: the analysis may end with co-winners or different best models per criterion.
-
----
-
 ## Archived analysis
 
 The completed `model1`–`model5` LBA analysis (through step 4.9: convergence, parameter recovery,
 goodness-of-fit, and posterior predictive checks) is preserved:
 
-- **Branch `analysis1`** - a complete, runnable snapshot (its own CI guards the old models). Revert with `git checkout analysis1`.
-- **Tag `analysis1-v1.0`** - an immutable marker of that state.
+- **Branch `analysis1`** - a complete, runnable snapshot (its own CI guards the old models). Revert with `git checkout analysis1`. **INVALID**: its fits used the cue-locked latency as race time; no numeric result may be cited.
+- **Tag `analysis1-v1.0`** - marks that state (moved 2026-12-18 to the commit that adds the INVALID banner).
 
 It includes the old two-phase fitting pipeline (`fit_initial.R` + `fit_extend_{local,cloud}.R`,
 superseded here by `fit_to_convergence()`), the five model definitions, and their model-specific
