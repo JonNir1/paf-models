@@ -178,6 +178,21 @@ sample_posterior_alphas <- function(model, n_draws, seed = NULL) {
 
 
 # -------------------------
+#' Re-derive the cue-locked latency of simulated data from its race time.
+#'
+#' `emc_make_data()` keeps every template column and replaces only `rt` and `R`,
+#' so the observed `cue_rt` would otherwise sit next to a simulated `rt`.
+#' Data without a `cue_rt` column pass through unchanged.
+#'
+#' @param sim_data Simulated data frame (or FALSE, passed through).
+#' @return `sim_data` with `cue_rt = rt + CUE_SEARCH_SOA` when it has `cue_rt`.
+sync_cue_rt <- function(sim_data) {
+  if (is.data.frame(sim_data) && "cue_rt" %in% names(sim_data))
+    sim_data$cue_rt <- sim_data$rt + CUE_SEARCH_SOA
+  sim_data
+}
+
+# -------------------------
 #' Truncate simulated data to an RT window (inclusive, like filter_data()).
 #'
 #' Rows with `rt` outside `[rt_window[1], rt_window[2]]` are dropped; rows with
@@ -255,7 +270,7 @@ log_truncation <- function(dropped, rt_window, log_file) {
 #'   - make_data() replaces real RTs/responses with model-generated values,
 #'     preserving the exact trial structure of the empirical data.
 #'   - Simulated RTs are NOT truncated unless `rt_window` is given (e.g. the
-#'     observed-RT window MIN/MAX_SACCADE_CUTOFF); the PPC simulations work the
+#'     observed-RT window SEARCH_LOCKED_WINDOW); the PPC simulations work the
 #'     same way. The truncation happens after make_data(), so `subject_pars`
 #'     (the true alpha) is unaffected.
 #'
@@ -312,7 +327,7 @@ simulate_recovery_data <- function(model, group_params, template_data, seed, rt_
     )
   }
 
-  truncated <- truncate_to_window(sim_data, rt_window)
+  truncated <- truncate_to_window(sync_cue_rt(sim_data), rt_window)
   out <- list(data = truncated$data, subject_pars = subject_pars)
   if (!is.null(truncated$dropped)) out$dropped <- truncated$dropped
   out

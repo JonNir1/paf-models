@@ -346,7 +346,7 @@ plot_ppc_qpf <- function(qpf_df, x_var = ppc_x_var()) {
     geom_line(aes(y = pred_median), colour = "#2c7fb8", linewidth = 0.8) +
     geom_point(aes(y = obs), colour = "#d7301f", size = 2) +
     facet_grid(q_label ~ model) +
-    labs(x = x_var, y = "RT (s)",
+    labs(x = x_var, y = "RT from search onset (s)",
          title = sprintf("QPF: predicted vs observed RT quantiles by %s (step 4)", x_var),
          subtitle = "Blue line + ribbon = posterior predictive median + 90% CI; red = observed") +
     theme_bw(base_size = 12) +
@@ -383,7 +383,7 @@ plot_ppc_qpf_by_response <- function(qpf_resp_df, x_var = ppc_x_var()) {
     facet_grid(q_label ~ resp_label) +
     scale_colour_manual(values = .model_colors(qpf_resp_df)) +
     scale_fill_manual(values = .model_colors(qpf_resp_df)) +
-    labs(x = x_var, y = "RT (s)",
+    labs(x = x_var, y = "RT from search onset (s)",
          title = sprintf("QPF by response type: predicted vs observed by %s (step 4)", x_var),
          subtitle = paste0("Coloured line + ribbon = posterior predictive median + 90% CI; ",
                            "open circle = observed")) +
@@ -466,7 +466,7 @@ plot_ppc_cdf <- function(qpf_resp_df, choice_df, x_facet = ppc_x_var(group_vars)
     facet_grid(resp_label ~ facet_x) +
     scale_colour_manual(values = .model_colors(cdf_df)) +
     scale_fill_manual(values = .model_colors(cdf_df)) +
-    labs(x = "RT (s)",
+    labs(x = "RT from search onset (s)",
          y = "p(RT ≤ t,  R = r)",
          title = sprintf("Defective CDF by %s (step 4)", x_facet),
          subtitle = paste0("Black = observed; coloured = predicted median + 90% CI ",

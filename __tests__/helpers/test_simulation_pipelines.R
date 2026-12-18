@@ -158,6 +158,11 @@ test_that("simulate_recovery_data(rt_window) truncates the data only, reports $d
   expect_identical(cut$subject_pars, plain$subject_pars)                 # true alpha unaffected
 
   expect_error(simulate_recovery_data(NULL, gp, data.frame(), seed = 1L, rt_window = c(1, 0)), "rt_window")
+
+  # the template's observed cue_rt must not survive next to a simulated rt
+  local_simulate_mocks(sim = data.frame(rt = c(0.3, 0.5), cue_rt = c(9, 9)))
+  synced <- simulate_recovery_data(NULL, gp, data.frame(), seed = 1L)$data
+  expect_equal(synced$cue_rt, synced$rt + CUE_SEARCH_SOA)
 })
 
 
@@ -239,7 +244,7 @@ test_that("run_ppc_simulation(rt_window) truncates every draw, sums the drops ov
     extract_design          = function(model) "design",
     emc_make_data           = function(pars, design, data) {
       if (pars[1, 1] == 2) stop("out of bounds")
-      data.frame(subjects = c("s1", "s2"), rt = c(0.1, 0.5))
+      data.frame(subjects = c("s1", "s2"), rt = c(0.1, 0.5), cue_rt = c(9, 9))   # stale template cue_rt
     })
   template <- data.frame(subjects = c("s1", "s2"))
   run <- function(...) quietly(run_ppc_simulation(NULL, template, ppc_name = "m", out_dir = dir, n_draws = 3L,
@@ -248,6 +253,7 @@ test_that("run_ppc_simulation(rt_window) truncates every draw, sums the drops ov
   out <- run(rt_window = c(0.23, 1))
   expect_length(out, 2L)
   expect_true(all(vapply(out, function(d) identical(d$rt, 0.5), logical(1))))
+  expect_equal(out[[1]]$cue_rt, 0.5 + CUE_SEARCH_SOA)                       # cue_rt re-derived from the simulated rt
   expect_identical(attr(out, "rt_window"), c(0.23, 1))                    # outputs record their window
   expect_identical(attr(readRDS(list.files(dir, "_ppc\\.rds$", full.names = TRUE)), "rt_window"), c(0.23, 1))
   log <- readLines(file.path(dir, "ppc.log"))
