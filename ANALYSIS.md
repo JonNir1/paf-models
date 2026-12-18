@@ -4,8 +4,8 @@ Status: in progress. Steps 0 to 1.9 done on 2026-11-25 / 2026-12-05, but the ste
 cue-locked, see the "Time bases" section of `main`'s README) and must be refit on `main` >= the time-base fix (tag
 `v1.2`, c3334db). The step-1.9 observations below describe the invalid fits; re-check them after the refit.
 
-Rationale and prior table: local notes `docs/analysis2_prevtarget_locus_findings.md`,
-`docs/analysis2_literature_positioning.md`. Commands: `scripts/analysis2_cookbook.md`. Briefs: `scripts/analysis2_agent_briefs.md`.
+Rationale and prior table: local notes `docs/analysis2/analysis2_prevtarget_locus_findings.md`,
+`docs/analysis2/analysis2_literature_positioning.md`. Commands: `scripts/analysis2_cookbook.md`. Briefs: `scripts/analysis2_agent_briefs.md`.
 
 ## Plan, data and models
 
@@ -13,7 +13,7 @@ Rationale and prior table: local notes `docs/analysis2_prevtarget_locus_findings
 > location acts: drift `v` (online rate), threshold distance `B` (head start, equivalently lower caution;
 > PAF predicts `B_PrevTargetAtLocTRUE < 0`) or start-point variability `A` (exploratory), any combination,
 > or none. Rationale, decisions and the prior table live in the local (untracked) notes
-> `docs/analysis2_prevtarget_locus_findings.md` and `docs/analysis2_literature_positioning.md`.
+> `docs/analysis2/analysis2_prevtarget_locus_findings.md` and `docs/analysis2/analysis2_literature_positioning.md`.
 > Commands for every step: [`scripts/analysis2_cookbook.md`](scripts/analysis2_cookbook.md).
 > Steps marked **STOP** are checkpoints requiring human judgment; *(PI)* marks PI sign-off.
 

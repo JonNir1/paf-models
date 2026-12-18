@@ -1,7 +1,7 @@
 # Analysis 2: agent session briefs (steps 1-5)
 
 One session per step, started in order: each step needs the previous step's STOP checkpoint signed off.
-Steps and science: `README.md` ("Analysis plan"); manual commands: `scripts/analysis2_cookbook.md`.
+Steps and science: `ANALYSIS.md` ("Plan, data and models"); manual commands: `scripts/analysis2_cookbook.md`.
 This file covers how an agent runs each step on AWS Batch through the wrapper.
 
 ## Rules for every step session

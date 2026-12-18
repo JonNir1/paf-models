@@ -1,6 +1,6 @@
 # Analysis 2 cookbook (PrevTarget locus)
 
-Commands for each step of the analysis-2 plan (`README.md`, "Analysis plan"). **PowerShell** blocks run
+Commands for each step of the analysis-2 plan (`ANALYSIS.md`, "Plan, data and models"). **PowerShell** blocks run
 on your PC, **bash** blocks run on an EC2 instance. Launching and terminating instances is manual and is
 not repeated here: use `scripts/aws_cookbook.md` sections 1 and 3 (choose spot or on-demand per launch).
 
