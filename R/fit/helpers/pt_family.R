@@ -41,8 +41,9 @@ source_root("R/fit/helpers/build_model.R")
 
 
 # Intercept priors (override fit_config.R's generic ones for this analysis). rt = 0 is search-display
-# onset, so t0 uses the generic search-locked prior (T0_MU, T0_SD in fit_config.R; step 1r).
-PT_INTERCEPT_MU <- c(v = 2, B = log(1), A = log(0.5), t0 = T0_MU)
+# onset, so t0 uses the generic search-locked prior (T0_MU, T0_SD in fit_config.R). B and A medians were
+# halved at step 1r to match the latency scale of the search-locked data (prior predictive check).
+PT_INTERCEPT_MU <- c(v = 2, B = log(0.5), A = log(0.25), t0 = T0_MU)
 PT_INTERCEPT_SD <- c(v = 0.5, B = 0.5,  A = 0.5,      t0 = T0_SD)
 
 # Effect priors (directional, hand-set from theory).
