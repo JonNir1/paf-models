@@ -24,14 +24,14 @@ library(dplyr)
 #' @param data               A data frame / tibble with `cue_rt` and `rt`.
 #' @param experiment         1, 2, "exp_1", or "exp_2". NULL keeps all. Default NULL.
 #' @param min_cue_rt         Lower bound on the cue-locked latency `cue_rt` (s,
-#'   inclusive). Default 0.
+#'   inclusive). Default `LATE_SACCADE_MIN_CUE` (so `rt` is never negative).
 #' @param max_rt             Upper bound on the search-locked race time `rt` (s,
 #'   inclusive). Default Inf.
 #' @param allow_target_repeats If FALSE, drops repeated-target trials. Default TRUE.
 #' @return Filtered tibble with constant-valued columns dropped.
 filter_data <- function(data,
                         experiment           = NULL,
-                        min_cue_rt           = 0,
+                        min_cue_rt           = LATE_SACCADE_MIN_CUE,
                         max_rt               = Inf,
                         allow_target_repeats = TRUE) {
   required_cols <- c("cue_rt", "rt", "is_target_repeated")
@@ -248,7 +248,8 @@ TargetAtLoc <- function(df) {
 #'
 #' @param data_dir             Root data directory (must contain exp1/ and exp2/).
 #' @param min_cue_rt           Lower bound on the cue-locked latency `cue_rt` in
-#'   seconds (inclusive): the early/late saccade boundary. Default 0.
+#'   seconds (inclusive): the early/late saccade boundary. Default
+#'   `LATE_SACCADE_MIN_CUE`.
 #' @param max_rt               Upper bound on the search-locked race time `rt` in
 #'   seconds (inclusive). Default Inf.
 #' @param allow_target_repeats If FALSE, drops repeated-target trials. Default TRUE.
@@ -258,7 +259,7 @@ TargetAtLoc <- function(df) {
 #' @return Filtered tibble ready for EMC2::design(). `rt` (search-locked) is the
 #'   race clock EMC2 reads; `cue_rt` (cue-locked) is kept for the early/late split.
 load_data <- function(data_dir             = DATA_DIR,
-                      min_cue_rt           = 0,
+                      min_cue_rt           = LATE_SACCADE_MIN_CUE,
                       max_rt               = Inf,
                       allow_target_repeats = TRUE,
                       difficulties         = NULL) {

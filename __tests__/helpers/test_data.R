@@ -246,6 +246,17 @@ test_that("load_data: min_cue_rt bounds cue_rt and max_rt bounds rt, both inclus
   expect_equal(out$rt,     rep(c(0.3, 0.45), 2))
 })
 
+# End to end through the raw ms values, with the real project bounds: 229/230 ms
+# cue-locked and 1150/1151 ms (1000/1001 ms search-locked) sit on either side.
+test_that("load_data: the project bounds keep 230 and 1150 ms and drop 229 and 1151 ms", {
+  edge <- function(e) { e$fixation_offset_fix1 <- c(229, 230, 1150, 1151, NA); e }
+  out <- load_quiet(write_raw_data(exp1 = edge(raw_experiment(1)), exp2 = edge(raw_experiment(2))),
+                    min_cue_rt = LATE_SACCADE_MIN_CUE, max_rt = RT_MAX_SEARCH)
+  expect_equal(out$cue_rt, rep(c(0.23, 1.15), 2))
+  expect_equal(out$rt,     rep(c(0.08, 1.0), 2))
+  expect_identical(out$rt, SEARCH_LOCKED_WINDOW[rep(1:2, 2)])
+})
+
 test_that("load_data: missing data_dir or an inverted RT range throws error", {
   expect_error(load_data(data_dir = file.path(tempdir(), "no_such_dir")), "not found")
   expect_error(load_data(data_dir = tempdir(), min_cue_rt = 0.8, max_rt = 0.2), "Invalid range")

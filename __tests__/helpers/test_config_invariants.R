@@ -64,7 +64,9 @@ test_that("time bases: the race window is the cue-locked boundary shifted by the
   expect_gt(SEARCH_LOCKED_WINDOW[1], 0)                 # a late saccade starts after the search display
   expect_lt(SEARCH_LOCKED_WINDOW[1], SEARCH_LOCKED_WINDOW[2])
   expect_lt(exp(T0_MU), SEARCH_LOCKED_WINDOW[1])        # t0 is on the search-locked clock
-  expect_gte(exp(T0_MU), EMC2_LBA_MIN_T0)               # and inside EMC2's LBA bound on t0 (checked at L2 by the model build)
+  expect_gte(exp(T0_MU), EMC2_LBA_MIN_T0)               # and above EMC2's LBA floor on t0 (the floor itself is checked at L2)
+  in_range <- diff(pnorm(log(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])), T0_MU, T0_SD))
+  expect_gt(in_range, 0.5)                              # most of the t0 prior mass is feasible
 })
 
 

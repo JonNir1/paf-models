@@ -27,9 +27,10 @@ A_MU          <- log(0.5);    A_SD          <- 1
 # t0 is on the search-locked clock, so it must stay below the fastest kept RT
 # (SEARCH_LOCKED_WINDOW[1]) and, because EMC2's LBA bounds t0 at 0.05 s or more
 # (EMC2::LBA()$bound), above EMC2_LBA_MIN_T0. The feasible range is therefore
-# narrow; the midpoint is the generic starting estimate.
+# narrow; the midpoint is the generic starting estimate. The SD is tight so most
+# of the prior mass (about 76%) lies inside that range (SD 1 left only 19% there).
 EMC2_LBA_MIN_T0 <- 0.05
-T0_MU <- log(mean(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])));  T0_SD <- 1
+T0_MU <- log(mean(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])));  T0_SD <- 0.2
 
 
 # ----------------------------------------------------------------------------

@@ -143,7 +143,7 @@ test_that("truncate_to_window: inclusive bounds, NA rt kept, per-subject drop lo
 })
 
 test_that("simulate_recovery_data(rt_window) truncates the data only, reports $dropped, and leaves the untruncated shape unchanged", {
-  sim <- data.frame(subjects = c("s1", "s1", "s2"), rt = c(0.1, 0.5, 2))
+  sim <- data.frame(subjects = c("s1", "s1", "s2"), rt = c(0.05, 0.5, 2))
   local_simulate_mocks(sim = sim)
   gp <- list(mu = c(a = 1), Sigma = diag(1))
 
@@ -151,7 +151,7 @@ test_that("simulate_recovery_data(rt_window) truncates the data only, reports $d
   expect_named(plain, c("data", "subject_pars"))                         # no $dropped without a window
   expect_identical(plain$data, sim)
 
-  cut <- simulate_recovery_data(NULL, gp, data.frame(), seed = 1L, rt_window = c(0.23, 1))
+  cut <- simulate_recovery_data(NULL, gp, data.frame(), seed = 1L, rt_window = SEARCH_LOCKED_WINDOW)
   expect_named(cut, c("data", "subject_pars", "dropped"))
   expect_identical(cut$data$rt, 0.5)
   expect_identical(cut$dropped$n_dropped, c(1L, 1L))
@@ -244,18 +244,18 @@ test_that("run_ppc_simulation(rt_window) truncates every draw, sums the drops ov
     extract_design          = function(model) "design",
     emc_make_data           = function(pars, design, data) {
       if (pars[1, 1] == 2) stop("out of bounds")
-      data.frame(subjects = c("s1", "s2"), rt = c(0.1, 0.5), cue_rt = c(9, 9))   # stale template cue_rt
+      data.frame(subjects = c("s1", "s2"), rt = c(0.05, 0.5), cue_rt = c(9, 9))   # stale template cue_rt
     })
   template <- data.frame(subjects = c("s1", "s2"))
   run <- function(...) quietly(run_ppc_simulation(NULL, template, ppc_name = "m", out_dir = dir, n_draws = 3L,
                                                   log_file = file.path(dir, "ppc.log"), ...))
 
-  out <- run(rt_window = c(0.23, 1))
+  out <- run(rt_window = SEARCH_LOCKED_WINDOW)
   expect_length(out, 2L)
   expect_true(all(vapply(out, function(d) identical(d$rt, 0.5), logical(1))))
   expect_equal(out[[1]]$cue_rt, 0.5 + CUE_SEARCH_SOA)                       # cue_rt re-derived from the simulated rt
-  expect_identical(attr(out, "rt_window"), c(0.23, 1))                    # outputs record their window
-  expect_identical(attr(readRDS(list.files(dir, "_ppc\\.rds$", full.names = TRUE)), "rt_window"), c(0.23, 1))
+  expect_identical(attr(out, "rt_window"), SEARCH_LOCKED_WINDOW)          # outputs record their window
+  expect_identical(attr(readRDS(list.files(dir, "_ppc\\.rds$", full.names = TRUE)), "rt_window"), SEARCH_LOCKED_WINDOW)
   log <- readLines(file.path(dir, "ppc.log"))
   expect_match(log, "dropped 2 of 4 simulated trials", all = FALSE)       # draw 2 failed: not counted
 
@@ -363,10 +363,10 @@ test_that("run_recovery_fit saves and hooks true_alpha before the fit starts", {
   expect_named(attr(saved, "provenance"), c("source_fit", "sim_seed", "rt_window", "template"))
 
   # An explicit window and source fit reach the simulation and the provenance that model recovery compares.
-  run_recovery(dir, local_model_script(), source_fit = "260101_m.rds", rt_window = c(0.23, 1))
-  expect_identical(mocks$simulate$calls()[[2L]]$rt_window, c(0.23, 1))
+  run_recovery(dir, local_model_script(), source_fit = "260101_m.rds", rt_window = SEARCH_LOCKED_WINDOW)
+  expect_identical(mocks$simulate$calls()[[2L]]$rt_window, SEARCH_LOCKED_WINDOW)
   expect_identical(attr(readRDS(list.files(dir, "true_alpha\\.rds$", full.names = TRUE)), "provenance"),
-                   list(source_fit = "260101_m.rds", sim_seed = 5L, rt_window = c(0.23, 1), template = data_fingerprint(SIM)))
+                   list(source_fit = "260101_m.rds", sim_seed = 5L, rt_window = SEARCH_LOCKED_WINDOW, template = data_fingerprint(SIM)))
   expect_equal(mocks$at_fit$hooks, 1L)
   expect_equal(mocks$at_fit$true_alpha, 1L)
 
