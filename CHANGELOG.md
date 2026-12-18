@@ -4,13 +4,13 @@ Significant changes between repo versions. Version `v1.0` is the tag `unified-pi
 
 ## v1.2, time-base fix (2026-12-18)
 
-The tag `v1.2` was moved from dcf601a to the merge commit of this fix (c3334db), so `v1.2` now means the clean-slate generic pipeline plus the time-base fix below. The `analysis1` archive (tag `analysis1-v1.0`, moved to the commit that adds an INVALID banner to its README) and the `analysis2` step-1 fits were fit on the wrong clock and are invalid.
+The tag `v1.2` was moved from b521db0 to the merge commit of this fix (c3334db), so `v1.2` now means the clean-slate generic pipeline plus the time-base fix below. The `analysis1` archive (tag `analysis1-v1.0`, moved to the commit that adds an INVALID banner to its README) and the `analysis2` step-1 fits were fit on the wrong clock and are invalid.
 
 ### Breaking changes: time bases
 
 - The raw latency is cue-locked but was fed to the LBA as the race time, which must start at search-display onset (150 ms after the cue). `load_data()` now returns `cue_rt` (cue-locked, kept for the early/late boundary) and `rt = cue_rt - CUE_SEARCH_SOA` (search-locked race clock): 16 columns instead of 15. Fits made before this change used `cue_rt` as the race clock and are invalid (analysis1 and the analysis2 step-1 fits).
 - `MIN_SACCADE_CUTOFF` / `MAX_SACCADE_CUTOFF` are replaced by `LATE_SACCADE_MIN_CUE` (0.23 s, cue-locked), `RT_MAX_SEARCH` (1.0 s, now search-locked: 3 more late trials than before, all exp2) and the derived `SEARCH_LOCKED_WINDOW` = [0.08, 1.0]. `filter_data()` / `load_data()` take `min_cue_rt` (on `cue_rt`) and `max_rt` (on `rt`) instead of `min_rt` / `max_rt`; `MODEL_DATA_ARGS` may not set `min_cue_rt`.
-- `T0_MU` is the log of the midpoint of EMC2's LBA floor on `t0` (`EMC2_LBA_MIN_T0` = 0.05 s) and the fastest kept race RT (0.08 s), i.e. about 65 ms: the feasible `t0` range is only [0.05, 0.08) s. `SIM_RT_WINDOW` stays `NULL` by default; truncating analyses set it to `SEARCH_LOCKED_WINDOW`. PPC plot axes say "RT from search onset".
+- `T0_MU` is the log of the midpoint of EMC2's LBA floor on `t0` (`EMC2_LBA_MIN_T0` = 0.05 s) and the fastest kept race RT (0.08 s), i.e. about 65 ms, with `T0_SD` 0.2 (about 76% of the prior mass inside the feasible `t0` range, which is only [0.05, 0.08) s). `load_data()` / `filter_data()` default `min_cue_rt` to `LATE_SACCADE_MIN_CUE`, so a bare call never yields a negative `rt`. `SIM_RT_WINDOW` stays `NULL` by default; truncating analyses set it to `SEARCH_LOCKED_WINDOW`. PPC plot axes say "RT from search onset".
 
 ### Time-base fix: other changes
 
