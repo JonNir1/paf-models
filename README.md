@@ -1,5 +1,9 @@
 # paf-models
 
+> **INVALID: fit on cue-locked RT as race time, see ERRATUM_time_zero.md**
+>
+> **Erratum (2026-12-18).** The raw latency column `fixation_offset_fix1` is cue-locked (t = 0 at cue onset; the search display appears 150 ms later), but this branch passed it unchanged as `rt`, so the LBA race of `model1`-`model5` started at cue onset instead of search-display onset. The likelihood therefore lived on a time axis shifted by 150 ms, and the posterior `t0` of about 113 ms (shorter than the 150 ms SOA) is not a non-decision time. All analysis1 fits are invalid and no numeric result of this branch may be cited. Only the qualitative design logic of the model family carries forward. The pipeline fix lands on `main`; analysis2 step-1 fits are also affected and will be refit. Full write-up: `ERRATUM_time_zero.md` (local-only, under `docs/analysis1/`).
+
 Bayesian hierarchical modeling of the **Priority Accumulation Framework (PAF)** theory of visual attention. Saccade-latency data from two visual-search experiments (exp1, exp2) are fit with a family of hierarchical Linear Ballistic Accumulator (LBA) models using R + `EMC2`. A third experiment (exp3) is held out for out-of-distribution testing.
 
 ---
