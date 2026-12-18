@@ -2,7 +2,9 @@
 
 Significant changes between repo versions. Version `v1.0` is the tag `unified-pipeline-v1.0`.
 
-## Unreleased
+## v1.2, time-base fix (2026-12-18)
+
+The tag `v1.2` was moved from dcf601a to the merge commit of this fix (c3334db), so `v1.2` now means the clean-slate generic pipeline plus the time-base fix below. The `analysis1` archive (tag `analysis1-v1.0`, moved to the commit that adds an INVALID banner to its README) and the `analysis2` step-1 fits were fit on the wrong clock and are invalid.
 
 ### Breaking changes: time bases
 
@@ -10,7 +12,14 @@ Significant changes between repo versions. Version `v1.0` is the tag `unified-pi
 - `MIN_SACCADE_CUTOFF` / `MAX_SACCADE_CUTOFF` are replaced by `LATE_SACCADE_MIN_CUE` (0.23 s, cue-locked), `RT_MAX_SEARCH` (1.0 s, now search-locked: 3 more late trials than before, all exp2) and the derived `SEARCH_LOCKED_WINDOW` = [0.08, 1.0]. `filter_data()` / `load_data()` take `min_cue_rt` (on `cue_rt`) and `max_rt` (on `rt`) instead of `min_rt` / `max_rt`; `MODEL_DATA_ARGS` may not set `min_cue_rt`.
 - `T0_MU` is the log of the midpoint of EMC2's LBA floor on `t0` (`EMC2_LBA_MIN_T0` = 0.05 s) and the fastest kept race RT (0.08 s), i.e. about 65 ms: the feasible `t0` range is only [0.05, 0.08) s. `SIM_RT_WINDOW` stays `NULL` by default; truncating analyses set it to `SEARCH_LOCKED_WINDOW`. PPC plot axes say "RT from search onset".
 
-## v1.2 (2026-11-24)
+### Time-base fix: other changes
+
+- `sync_cue_rt()` (`R/fit/helpers/recovery.R`) re-derives `cue_rt = rt + CUE_SEARCH_SOA` on simulated data in the recovery and PPC simulators, because `make_data()` keeps every template column and would otherwise leave the observed `cue_rt` next to a simulated `rt`.
+- The cue-locked column is named `cue_rt`, never `rt_*`: EMC2 reads `da$rt`, and `$` partial-matches a unique `rt_*` column, which broke `EMC2::design()`.
+- `__tests__/fixtures/sample_data.csv` gained a `cue_rt` column (`rt` unchanged), `generate_fixture.R` writes it, and `test_model_fitted.rds` was regenerated (it stored the old `t0` prior). L1 and L2 tests cover the new bounds, the 16-column contract, the `t0` prior inside [0.05, 0.08) s and the simulator sync.
+- README gained a "Time bases" section; AGENTS.md and `.agents/references/pipeline-details.md` describe the two clocks. The article defines no upper latency cutoff: the 1.0 s cap is a project choice, now applied to the search-locked `rt`.
+
+## v1.2 base (2026-11-24)
 
 `main` is now analysis-agnostic: the model1-5 leftovers are gone and the generic pieces a new analysis needs are added.
 
