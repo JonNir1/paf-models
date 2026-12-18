@@ -31,7 +31,7 @@ The pipeline is verified on EMC2 3.5.0 (3.4.1-made fits also work unchanged; nev
 paf-models/
 |
 |- R/
-|   |- config.R                  # Project-level: RNG, RT cutoffs, paths (OUTPUTS_DIR, MODELS_FIT_DIR, EVAL_DIR)
+|   |- config.R                  # Project-level: RNG, time bases and RT bounds, paths (OUTPUTS_DIR, MODELS_FIT_DIR, EVAL_DIR)
 |   |- utils.R                   # source_root(), parse_int_arg, parse_str_arg, check_valid_string
 |   |- helpers/                  # Cross-cutting helpers (used by fit AND eval)
 |   |   |- logging.R             # Timestamped logging, error reporting
@@ -120,7 +120,7 @@ template; the retired `model1`–`model5` definitions on the `analysis1` branch 
 - **Per-model data subset.** A script may declare a top-level `MODEL_DATA_ARGS <- list(...)` of extra
   `load_data()` arguments (e.g. `list(difficulties = c("EASY", "DIFFICULT"))`), read without executing
   the script like `STRUCTURAL_UNIDENTIFIABLE_PATTERN`. The data location, RT cutoffs and target-repeat
-  rule belong to the project config, so declaring `data_dir`, `min_rt`, `max_rt` or
+  rule belong to the project config, so declaring `data_dir`, `min_rt_cue`, `max_rt` or
   `allow_target_repeats` is an error; no declaration means no extra arguments. Every runner
   (`fit_cloud.R`, `fit_recovery_cloud.R`, `fit_ppc_cloud.R`, `R/eval/ppc.R`) loads a model's data through
   `load_model_data(<script>)`.
@@ -139,7 +139,7 @@ previously-fit one (resume sampling), driven by a `convergence_criteria` list.
 # Local, interactive: build a model and fit it to convergence.
 source("R/fit/helpers/fitting.R")     # transitively loads build_model + config
 source("R/fit/mymodel.R")             # your model: defines build_model() + MODEL_NAME
-data <- load_data(min_rt = MIN_SACCADE_CUTOFF, max_rt = MAX_SACCADE_CUTOFF,
+data <- load_data(min_cue_rt = LATE_SACCADE_MIN_CUE, max_rt = RT_MAX_SEARCH,
                   allow_target_repeats = ALLOW_TARGET_REPEAT)
 res <- fit_to_convergence(
   build_model(data, n_chains = N_CHAINS),
@@ -160,6 +160,21 @@ you omit are descriptive-only (not gated) - `default_convergence_criteria()` gat
 ./scripts/run_fit.sh --model-script R/fit/mymodel.R     # build fresh + fit to convergence
 ./scripts/run_fit.sh --resume 260618_mymodel.rds        # resume a saved fit
 ```
+
+### Time bases (cue-locked vs search-locked)
+
+The raw latency (`fixation_offset_fix1`) is **cue-locked**: t = 0 is cue onset, and the search display
+appears `CUE_SEARCH_SOA` = 150 ms later (`R/config.R`). The LBA race can only start at the search
+display, so `load_data()` returns two columns, and they must not be mixed:
+
+| Column | Clock | Used for |
+|---|---|---|
+| `cue_rt` | cue onset = 0 | the early/late saccade boundary only (`LATE_SACCADE_MIN_CUE` = 0.23 s, i.e. 80 ms after search onset) |
+| `rt` | search onset = 0 (`cue_rt - 0.15`) | the race clock: fit, simulation, PPC, recovery; `t0` is measured on it; upper bound `RT_MAX_SEARCH` = 1.0 s |
+
+The kept race window is `SEARCH_LOCKED_WINDOW` = [0.08, 1.0] s; an analysis that truncates simulated
+RTs sets `SIM_RT_WINDOW <- SEARCH_LOCKED_WINDOW`. The `t0` prior must stay below its lower edge. The
+`analysis1` fits predate this convention (they used `cue_rt` as the race clock) and are invalid.
 
 ### Simulation (recovery and PPC)
 
@@ -230,7 +245,7 @@ logic tests at L1 (mocking the `emc_*` seam) and real-EMC2 coverage at L2 or L3.
 
 | Step | Description | Status |
 |------|-------------|--------|
-| 0 | Pre-register predictions; define pre-hoc exclusions (RT cutoffs 0.23-1.0 s) | |
+| 0 | Pre-register predictions; define pre-hoc exclusions (RT bounds: 0.23 s cue-locked to 1.0 s search-locked) | |
 | 1 | **Fit** each model to convergence via `fit_to_convergence()` (`$mu`: Rhat < 1.05, ESS > 500; `$alpha`: Rhat < 1.1, ESS > 400; `$sigma2`/`$correlation` descriptive) | |
 | 1.9 | *Sanity check*: flag severe non-convergence before proceeding | |
 | 2 | **Parameter recovery** -- extract (μ̂, Σ̂); simulate on the real trial structure; refit; evaluate (RMSE + correlation, z-scores + contraction) | |

@@ -2,6 +2,14 @@
 
 Significant changes between repo versions. Version `v1.0` is the tag `unified-pipeline-v1.0`.
 
+## Unreleased
+
+### Breaking changes: time bases
+
+- The raw latency is cue-locked but was fed to the LBA as the race time, which must start at search-display onset (150 ms after the cue). `load_data()` now returns `cue_rt` (cue-locked, kept for the early/late boundary) and `rt = cue_rt - CUE_SEARCH_SOA` (search-locked race clock): 16 columns instead of 15. Fits made before this change used `cue_rt` as the race clock and are invalid (analysis1 and the analysis2 step-1 fits).
+- `MIN_SACCADE_CUTOFF` / `MAX_SACCADE_CUTOFF` are replaced by `LATE_SACCADE_MIN_CUE` (0.23 s, cue-locked), `RT_MAX_SEARCH` (1.0 s, now search-locked: 3 more late trials than before, all exp2) and the derived `SEARCH_LOCKED_WINDOW` = [0.08, 1.0]. `filter_data()` / `load_data()` take `min_cue_rt` (on `cue_rt`) and `max_rt` (on `rt`) instead of `min_rt` / `max_rt`; `MODEL_DATA_ARGS` may not set `min_cue_rt`.
+- `T0_MU` is the log of the midpoint of EMC2's LBA floor on `t0` (`EMC2_LBA_MIN_T0` = 0.05 s) and the fastest kept race RT (0.08 s), i.e. about 65 ms: the feasible `t0` range is only [0.05, 0.08) s. `SIM_RT_WINDOW` stays `NULL` by default; truncating analyses set it to `SEARCH_LOCKED_WINDOW`. PPC plot axes say "RT from search onset".
+
 ## v1.2 (2026-11-24)
 
 `main` is now analysis-agnostic: the model1-5 leftovers are gone and the generic pieces a new analysis needs are added.
