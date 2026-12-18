@@ -57,7 +57,7 @@ test_that("simulate_recovery_data: per-subject params and a template-shaped data
 # design grid as the original build.
 test_that("simulate_recovery_data: keeps every design input column and factor level of the template", {
   expect_true(all(names(fixture_data) %in% names(sim1$data)))
-  design_cols <- setdiff(names(fixture_data), c("rt", "R"))
+  design_cols <- setdiff(names(fixture_data), c("rt", "cue_rt", "R"))
   for (col in design_cols) {
     expect_equal(as.character(sim1$data[[col]]), as.character(fixture_data[[col]]), label = col)
     if (is.factor(fixture_data[[col]])) {
@@ -65,4 +65,5 @@ test_that("simulate_recovery_data: keeps every design input column and factor le
     }
   }
   expect_identical(levels(sim1$data$R), levels(fixture_data$R))
+  expect_equal(sim1$data$cue_rt, sim1$data$rt + CUE_SEARCH_SOA)   # re-derived, not the template's observed cue_rt
 })
