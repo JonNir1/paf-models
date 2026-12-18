@@ -120,7 +120,7 @@ template; the retired `model1`–`model5` definitions on the `analysis1` branch 
 - **Per-model data subset.** A script may declare a top-level `MODEL_DATA_ARGS <- list(...)` of extra
   `load_data()` arguments (e.g. `list(difficulties = c("EASY", "DIFFICULT"))`), read without executing
   the script like `STRUCTURAL_UNIDENTIFIABLE_PATTERN`. The data location, RT cutoffs and target-repeat
-  rule belong to the project config, so declaring `data_dir`, `min_rt_cue`, `max_rt` or
+  rule belong to the project config, so declaring `data_dir`, `min_cue_rt`, `max_rt` or
   `allow_target_repeats` is an error; no declaration means no extra arguments. Every runner
   (`fit_cloud.R`, `fit_recovery_cloud.R`, `fit_ppc_cloud.R`, `R/eval/ppc.R`) loads a model's data through
   `load_model_data(<script>)`.
