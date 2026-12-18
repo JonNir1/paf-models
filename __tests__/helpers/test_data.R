@@ -10,17 +10,23 @@ fixture_df <- load_fixture_raw
 # filter_data
 # =============================================================================
 
-test_that("filter_data: invalid range or missing rt column throws error", {
-  expect_error(filter_data(fixture_df(), min_rt = 0.8, max_rt = 0.2), "Invalid range")
-  expect_error(filter_data(data.frame(is_target_repeated = FALSE)), "rt")
+test_that("filter_data: invalid range or missing rt columns throws error", {
+  expect_error(filter_data(fixture_df(), min_cue_rt = 0.8, max_rt = 0.2), "Invalid range")
+  expect_error(filter_data(data.frame(is_target_repeated = FALSE)), "cue_rt, rt")
 })
 
-test_that("filter_data: RT bounds are inclusive and the row count matches", {
-  df  <- fixture_df()
-  lo  <- min(df$rt); hi <- max(df$rt)
-  expect_equal(nrow(filter_data(df, min_rt = lo, max_rt = hi)), nrow(df))
-  out <- filter_data(df, min_rt = 0.3, max_rt = 0.8)
-  expect_equal(nrow(out), sum(df$rt >= 0.3 & df$rt <= 0.8))
+# The lower bound is cue-locked (cue_rt), the upper bound search-locked (rt): the
+# rows sit at 229/230 ms cue-locked and at 1000/1001 ms search-locked.
+test_that("filter_data: lower bound applies to cue_rt, upper bound to rt, both inclusive", {
+  df <- data.frame(cue_rt = c(0.229, 0.23, 0.5, 1.15, 1.151),
+                   rt     = c(0.079, 0.08, 0.35, 1.0, 1.001),
+                   is_target_repeated = FALSE, tag = 1:5)
+  expect_equal(filter_data(df, min_cue_rt = 0.23, max_rt = 1.0)$tag, 2:4)
+
+  fx <- fixture_df()
+  expect_equal(nrow(filter_data(fx, min_cue_rt = min(fx$cue_rt), max_rt = max(fx$rt))), nrow(fx))
+  out <- filter_data(fx, min_cue_rt = 0.5, max_rt = 0.8)
+  expect_equal(nrow(out), sum(fx$cue_rt >= 0.5 & fx$rt <= 0.8))
 })
 
 # Both filtered columns become constant and are then dropped, so assert on the
@@ -173,7 +179,7 @@ write_raw_data <- function(exp1 = raw_experiment(1), exp2 = raw_experiment(2)) {
 }
 load_quiet <- function(dir, ...) suppressMessages(load_data(data_dir = dir, ...))
 
-test_that("load_data: returns the 15-column trial contract of sample_data.csv", {
+test_that("load_data: returns the 16-column trial contract of sample_data.csv", {
   out <- load_quiet(write_raw_data())
   expect_equal(names(out), names(readr::read_csv(file.path(FIXTURES_DIR, "sample_data.csv"),
                                                  n_max = 0, show_col_types = FALSE)))
@@ -181,9 +187,10 @@ test_that("load_data: returns the 15-column trial contract of sample_data.csv", 
   expect_equal(as.character(out$experiment), rep(c("exp_1", "exp_2"), each = 4))
 })
 
-test_that("load_data: converts ms to s, builds S from sorted locations, maps every raw field", {
+test_that("load_data: converts ms to s on both clocks (rt = cue_rt - SOA), builds S from sorted locations, maps every raw field", {
   out <- load_quiet(write_raw_data())
-  expect_equal(out$rt, rep(c(0.3, 0.45, 0.6, 0.9), 2))
+  expect_equal(out$cue_rt, rep(c(0.3, 0.45, 0.6, 0.9), 2))
+  expect_equal(out$rt, rep(c(0.15, 0.3, 0.45, 0.75), 2))
   expect_equal(as.character(out$S), rep(EXPECTED_S, 2))
   expect_equal(as.character(out$R), rep(c("1", "2", "4", "3"), 2))
   expect_equal(as.character(out$search_difficulty), rep(c("EASY", "DIFFICULT", "MIXED", "EASY"), 2))
@@ -232,9 +239,16 @@ test_that("load_data: a column empty for 1000+ rows then numeric parses without 
   expect_equal(nrow(out), 884)
 })
 
+test_that("load_data: min_cue_rt bounds cue_rt and max_rt bounds rt, both inclusive", {
+  # raw 300/450/600/900 ms -> cue_rt .3/.45/.6/.9, rt .15/.3/.45/.75: only 450 and 600 pass
+  out <- load_quiet(write_raw_data(), min_cue_rt = 0.45, max_rt = 0.45)
+  expect_equal(out$cue_rt, rep(c(0.45, 0.6), 2))
+  expect_equal(out$rt,     rep(c(0.3, 0.45), 2))
+})
+
 test_that("load_data: missing data_dir or an inverted RT range throws error", {
   expect_error(load_data(data_dir = file.path(tempdir(), "no_such_dir")), "not found")
-  expect_error(load_data(data_dir = tempdir(), min_rt = 0.8, max_rt = 0.2), "Invalid range")
+  expect_error(load_data(data_dir = tempdir(), min_cue_rt = 0.8, max_rt = 0.2), "Invalid range")
 })
 
 
@@ -252,7 +266,7 @@ test_that("model_data_args: reads a declared list without executing the script, 
                    list(difficulties = c("EASY", "DIFFICULT")))
 
   bad <- list(
-    reserved_min_rt  = c("MODEL_DATA_ARGS <- list(min_rt = 0)",                    "may not set min_rt"),
+    reserved_min_rt  = c("MODEL_DATA_ARGS <- list(min_cue_rt = 0)",                "may not set min_cue_rt"),
     reserved_many    = c("MODEL_DATA_ARGS <- list(data_dir = 'x', max_rt = 2, allow_target_repeats = FALSE)",
                          "data_dir, max_rt, allow_target_repeats"),
     unknown_arg      = c("MODEL_DATA_ARGS <- list(difficultes = 'EASY')",           "unknown load_data\\(\\) argument.*difficultes"),
@@ -269,17 +283,17 @@ test_that("load_model_data: project RT cutoffs and target-repeat rule always win
   source(file.path(ROOT, "R", "config.R"))   # cutoffs the runners have in scope
   rec <- call_recorder(function(...) "loaded")
   # Same formals as load_data(): model_data_args() validates declared names against them.
-  local_mocks(load_data = function(data_dir = NULL, min_rt = NULL, max_rt = NULL,
+  local_mocks(load_data = function(data_dir = NULL, min_cue_rt = NULL, max_rt = NULL,
                                    allow_target_repeats = NULL, difficulties = NULL)
-    rec$fn(min_rt = min_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats,
+    rec$fn(min_cue_rt = min_cue_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats,
            difficulties = difficulties))
   script <- withr::local_tempfile(fileext = ".R")
   writeLines("MODEL_DATA_ARGS <- list(difficulties = c('EASY', 'DIFFICULT'))", script)
 
   expect_identical(suppressMessages(load_model_data(script)), "loaded")
   args <- rec$calls()[[1L]]
-  expect_identical(args$min_rt, MIN_SACCADE_CUTOFF)
-  expect_identical(args$max_rt, MAX_SACCADE_CUTOFF)
+  expect_identical(args$min_cue_rt, LATE_SACCADE_MIN_CUE)
+  expect_identical(args$max_rt, RT_MAX_SEARCH)
   expect_identical(args$allow_target_repeats, ALLOW_TARGET_REPEAT)
   expect_identical(args$difficulties, c("EASY", "DIFFICULT"))
 

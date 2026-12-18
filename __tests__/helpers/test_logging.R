@@ -45,7 +45,7 @@ test_that("log_config_variables: logs the header and every config variable", {
   log_config_variables(file.path(ROOT, "R", "config.R"), f)
   content <- read_all(f)
   expect_match(content, "SESSION CONFIGURATION")
-  expect_match(content, "MIN_SACCADE_CUTOFF")
+  expect_match(content, "LATE_SACCADE_MIN_CUE")
 })
 
 

@@ -16,10 +16,25 @@ RNG_KIND <- "L'Ecuyer-CMRG"
 RNG_SEED <- 42
 
 
+# --- Time bases ---
+# The raw saccade latency (fixation_offset_fix1) is CUE-locked: t = 0 is cue
+# onset. The search display appears CUE_SEARCH_SOA later, and only then can the
+# LBA race start. So two clocks coexist and must never be mixed:
+#   cue_rt : cue-locked latency; used ONLY for the early/late saccade boundary.
+#   rt     : search-locked latency = cue_rt - CUE_SEARCH_SOA; the race clock used
+#            by the fit, simulation, PPC and recovery (t0 is measured on it).
+# Never name the cue-locked column `rt_*`: EMC2 reads `da$rt`, and `$` partial-
+# matches a unique `rt_*` column when `rt` is absent from its design data frame.
+CUE_SEARCH_SOA <- 0.15   # cue-to-search-display onset asynchrony, s (exp1, exp2)
+
+
 # --- Data Filtering ---
-MIN_SACCADE_CUTOFF  <- 0.23
-MAX_SACCADE_CUTOFF  <- 1.0
-ALLOW_TARGET_REPEAT <- TRUE
+LATE_SACCADE_MIN_CUE <- 0.23   # cue-locked: first saccades at or after this are "late" (SOA + 80 ms)
+RT_MAX_SEARCH        <- 1.0    # search-locked: upper bound of the kept race RTs
+ALLOW_TARGET_REPEAT  <- TRUE
+
+# The kept race-time window c(min, max), search-locked, inclusive.
+SEARCH_LOCKED_WINDOW <- c(round(LATE_SACCADE_MIN_CUE - CUE_SEARCH_SOA, 3), RT_MAX_SEARCH)
 
 
 # --- Convergence thresholds (asymmetric; mu tighter than alpha) ---
