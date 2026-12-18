@@ -35,6 +35,7 @@ test_that("build_model: valid emc object with the synthetic formulas and config 
   expect_formula_rhs(emc_obj, "sv", "StimulusAtLoc")
   expect_prior_mean(emc_obj, "v",  V_BASELINE_MU)
   expect_prior_mean(emc_obj, "t0", T0_MU)
+  expect_equal(EMC2_LBA_MIN_T0, unname(EMC2::LBA()$bound$minmax[1, "t0"]))   # the hardcoded t0 floor matches EMC2
 })
 
 sim1 <- simulate_recovery_data(emc_obj, group_params, fixture_data, seed = 101L)
