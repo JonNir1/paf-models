@@ -58,10 +58,15 @@ test_that("the default fit-loop settings can reach their sample floors and check
   expect_true(file.exists(cfg$FIT_CONFIG_FILE))   # code paths ignore cwd
 })
 
-test_that("RT cutoffs are ordered and the t0 prior mean lies below the fastest kept saccade", {
-  expect_lt(MIN_SACCADE_CUTOFF, MAX_SACCADE_CUTOFF)
-  expect_gt(MIN_SACCADE_CUTOFF, 0)
-  expect_lt(exp(T0_MU), MIN_SACCADE_CUTOFF)
+test_that("time bases: the race window is the cue-locked boundary shifted by the SOA, and t0 lies below it", {
+  expect_gt(CUE_SEARCH_SOA, 0)
+  expect_equal(SEARCH_LOCKED_WINDOW, c(LATE_SACCADE_MIN_CUE - CUE_SEARCH_SOA, RT_MAX_SEARCH))
+  expect_gt(SEARCH_LOCKED_WINDOW[1], 0)                 # a late saccade starts after the search display
+  expect_lt(SEARCH_LOCKED_WINDOW[1], SEARCH_LOCKED_WINDOW[2])
+  expect_lt(exp(T0_MU), SEARCH_LOCKED_WINDOW[1])        # t0 is on the search-locked clock
+  expect_gte(exp(T0_MU), EMC2_LBA_MIN_T0)               # and above EMC2's LBA floor on t0 (the floor itself is checked at L2)
+  in_range <- diff(pnorm(log(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])), T0_MU, T0_SD))
+  expect_gt(in_range, 0.5)                              # most of the t0 prior mass is feasible
 })
 
 

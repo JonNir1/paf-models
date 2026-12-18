@@ -141,7 +141,7 @@ aws s3 ls $src | ForEach-Object { ($_ -split '\s+')[-1] } |
 
 ## Step 2: parameter recovery (cloud + local)
 
-Simulations are truncated to 0.23-1.0 s (`SIM_RT_WINDOW`) and the dropped fraction is logged. Per
+Simulations are truncated to the search-locked 0.08-1.0 s window (`SIM_RT_WINDOW`) and the dropped fraction is logged. Per
 generating model, `N` simulations (bash):
 
 ```bash

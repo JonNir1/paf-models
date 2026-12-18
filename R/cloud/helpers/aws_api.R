@@ -190,18 +190,25 @@ aws_spot_price <- function(instance_type) {
 }
 
 
-#' @return data.frame(key, size, last_modified) of objects under a project key prefix.
-aws_s3_ls <- function(key_prefix) {
+#' Objects under a project key prefix (`""`: the whole project root, listed as `paf-models/`).
+#'
+#' @param recursive If FALSE, list one level only (`--delimiter /`): deeper keys collapse into
+#'   "folder" rows (key ending in "/", size and last_modified NA), after the objects.
+#' @return data.frame(key, size, last_modified), keys relative to the project root.
+aws_s3_ls <- function(key_prefix, recursive = TRUE) {
   loc <- s3_split(key_prefix)
-  res <- aws_call(c("s3api", "list-objects-v2", "--bucket", loc$bucket, "--prefix", loc$prefix))
-  items <- res$Contents
-  if (length(items) == 0L) return(data.frame(key = character(), size = numeric(), last_modified = character()))
   root <- paste0(s3_split()$prefix, "/")
-  keys <- vapply(items, function(i) i$Key, character(1))
+  if (!nzchar(key_prefix)) loc$prefix <- root   # never the bare root, which also matches sibling prefixes
+  args <- c("s3api", "list-objects-v2", "--bucket", loc$bucket, "--prefix", loc$prefix)
+  if (!recursive) args <- c(args, "--delimiter", "/")
+  res <- aws_call(args)
+  items <- res$Contents
+  dirs <- vapply(res$CommonPrefixes, function(p) p$Prefix, character(1))
+  keys <- c(vapply(items, function(i) i$Key, character(1)), dirs)
   keys <- ifelse(startsWith(keys, root), substring(keys, nchar(root) + 1L), keys)
-  data.frame(key = keys,
-             size = vapply(items, function(i) as.numeric(i$Size), numeric(1)),
-             last_modified = vapply(items, function(i) i$LastModified, character(1)),
+  data.frame(key = as.character(keys),
+             size = c(vapply(items, function(i) as.numeric(i$Size), numeric(1)), rep(NA_real_, length(dirs))),
+             last_modified = c(vapply(items, function(i) i$LastModified, character(1)), rep(NA_character_, length(dirs))),
              stringsAsFactors = FALSE)
 }
 

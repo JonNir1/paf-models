@@ -75,7 +75,7 @@ ask whether to `promote` the latest fit of each model to `inputs/fit/` (steps 2-
 Prerequisite: 1.9 signed off and the fits promoted (`promote` prints the file names; use them below).
 
 1. Per generating model, `N = 3` simulations (one job each; simulated RTs are truncated to the
-   0.23-1.0 s window and the dropped share is logged):
+   search-locked 0.08-1.0 s window, `SEARCH_LOCKED_WINDOW`, and the dropped share is logged):
    `plan recovery <DATE>_pt_null.rds 1 + recovery <DATE>_pt_null.rds 2 + recovery <DATE>_pt_null.rds 3 + ... --ref analysis2`.
    24 jobs in total; split into 2-3 plans if one plan's worst case is over budget.
    Envelope 24 x (T + 0.1) x p; at T = 4 h, about $30.

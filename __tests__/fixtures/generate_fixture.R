@@ -2,13 +2,13 @@
 #' Generate __tests__/fixtures/sample_data.csv
 #'
 #' Synthetic EMC2-ready matrix that matches the output contract of
-#' load_data() (R/helpers/data.R): the same 15 columns, in the same order,
+#' load_data() (R/helpers/data.R): the same 16 columns, in the same order,
 #' ONE ROW PER TRIAL. EMC2::design() does the per-accumulator (lR) expansion
 #' itself, so the fixture must NOT be pre-expanded. No real participant data;
 #' safe to commit.
 #'
 #' Columns (load_data() order):
-#'   experiment, subjects, block, trial_in_block, trials, rt, R, S,
+#'   experiment, subjects, block, trial_in_block, trials, cue_rt, rt, R, S,
 #'   search_difficulty, target_location, cue_location, cue_size,
 #'   is_target_repeated, is_cue_at_prev_target, prev_target_location
 #'
@@ -73,9 +73,11 @@ for (sub in seq_len(N_SUBJECTS)) {
     # Response: target wins most of the time; a few error trials for realism.
     R <- if (trial %% 7 == 0) sample(setdiff(seq_len(N_LOC), target_loc), 1) else target_loc
 
-    # RT in seconds, within the saccade cutoffs (0.23-1.0); faster when cued.
+    # Search-locked race RT in seconds, inside the kept window (0.08-1.0); faster
+    # when cued. cue_rt is the cue-locked latency: rt plus the 150 ms cue-search SOA.
     base_rt <- runif(1, 0.30, 0.92)
     rt      <- round(if (cue_loc == target_loc) base_rt * 0.85 else base_rt, 4)
+    cue_rt  <- round(rt + 0.15, 4)
 
     block          <- ((trial - 1) %/% (N_TRIALS / N_BLOCKS)) + 1
     trial_in_block <- ((trial - 1) %% (N_TRIALS / N_BLOCKS)) + 1
@@ -86,6 +88,7 @@ for (sub in seq_len(N_SUBJECTS)) {
       block                = block,
       trial_in_block       = trial_in_block,
       trials               = trial,
+      cue_rt               = cue_rt,
       rt                   = rt,
       R                    = R,
       S                    = S,

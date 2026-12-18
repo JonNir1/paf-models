@@ -24,7 +24,13 @@ CONSTANTS <- c(sv = log(1))
 V_BASELINE_MU <- 2;           V_BASELINE_SD <- 2
 B_BASELINE_MU <- log(1);      B_BASELINE_SD <- 1
 A_MU          <- log(0.5);    A_SD          <- 1
-T0_MU <- log(0.5 * MIN_SACCADE_CUTOFF);  T0_SD <- 1   # use saccade cutoff as initial t0 estimate
+# t0 is on the search-locked clock, so it must stay below the fastest kept RT
+# (SEARCH_LOCKED_WINDOW[1]) and, because EMC2's LBA bounds t0 at 0.05 s or more
+# (EMC2::LBA()$bound), above EMC2_LBA_MIN_T0. The feasible range is therefore
+# narrow; the midpoint is the generic starting estimate. The SD is tight so most
+# of the prior mass (about 76%) lies inside that range (SD 1 left only 19% there).
+EMC2_LBA_MIN_T0 <- 0.05
+T0_MU <- log(mean(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])));  T0_SD <- 0.2
 
 
 # ----------------------------------------------------------------------------
@@ -38,9 +44,12 @@ PRIOR_MU <- c(v = V_BASELINE_MU, B = B_BASELINE_MU, A = A_MU, t0 = T0_MU)
 PRIOR_SD <- c(v = V_BASELINE_SD, B = B_BASELINE_SD, A = A_SD, t0 = T0_SD)
 
 # Window (c(min, max) in seconds, inclusive) that simulated RTs are truncated
-# to in the recovery and PPC simulations; NULL = untruncated. The likelihood is
-# unaffected (observed RTs are filtered by MIN/MAX_SACCADE_CUTOFF).
-SIM_RT_WINDOW <- c(MIN_SACCADE_CUTOFF, MAX_SACCADE_CUTOFF)
+# to in the recovery and PPC simulations; NULL = untruncated. Simulated RTs are
+# search-locked (the race clock), so an analysis that truncates should set this
+# to SEARCH_LOCKED_WINDOW (never to the cue-locked cutoff). The likelihood is
+# unaffected (observed RTs are filtered by LATE_SACCADE_MIN_CUE on cue_rt and
+# RT_MAX_SEARCH on rt).
+SIM_RT_WINDOW <- SEARCH_LOCKED_WINDOW
 
 
 # ============================================================================

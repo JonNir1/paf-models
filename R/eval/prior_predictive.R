@@ -4,7 +4,7 @@
 #' For each pt model: build it (cached), draw PP_N_DRAWS group parameter sets from
 #' its PRIOR, simulate data on the real trial structure (untruncated), and
 #' summarise the RT distribution, the share of RTs inside the analysis window
-#' (MIN/MAX_SACCADE_CUTOFF) and the target-choice proportion per difficulty.
+#' (SEARCH_LOCKED_WINDOW) and the target-choice proportion per difficulty.
 #' Use it to confirm the prior table before fitting (stop-and-review 0.9).
 #'
 #' Pre-settable R variables (before sourcing):
@@ -60,7 +60,7 @@ stopifnot(length(PP_MODEL_NAMES) > 0, all(PP_MODEL_NAMES %in% names(model_script
 }
 
 RNGkind(RNG_KIND)
-window <- c(MIN_SACCADE_CUTOFF, MAX_SACCADE_CUTOFF)
+window <- SEARCH_LOCKED_WINDOW
 rows   <- list()
 obs_rt_q50 <- numeric()
 for (nm in PP_MODEL_NAMES) {

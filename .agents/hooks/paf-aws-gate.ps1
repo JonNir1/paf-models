@@ -18,7 +18,7 @@
 
 param([string]$PrintPin = "")
 
-$ReadOnly = @("whoami", "plan", "status", "logs", "cost", "sync")
+$ReadOnly = @("whoami", "plan", "status", "logs", "cost", "sync", "ls", "get")
 $Mutating = @("launch", "terminate", "promote")
 
 function Get-WrapperHash([string]$root) {
@@ -119,7 +119,7 @@ function Invoke-Gate {
 
     $rawAws = '(?i)(^|[\s;&|(){}\[\],''"`=\\/])(aws|sam|cdk|eksctl)(\.exe|\.cmd)?[''"]?(\s+\S|\s*[,)\]])'
     if ($cmd -match $rawAws) {
-        Out-Decision "deny" ("Raw AWS CLI is off-limits for agents. Use scripts/paf-aws.ps1 (status/plan/logs/cost/sync are allowed; " +
+        Out-Decision "deny" ("Raw AWS CLI is off-limits for agents. Use scripts/paf-aws.ps1 (status/plan/logs/cost/sync/ls/get are allowed; " +
             "launch/terminate/promote need the user's approval), or give the user the exact command to run themselves.")
     }
     $sdk = '(?i)(\bboto3\b|\bbotocore\b|\bpaws(\.[a-z]+)?\b|\baws\.(s3|ec2|signature)\b|AWS\.Tools|AWSPowerShell)'

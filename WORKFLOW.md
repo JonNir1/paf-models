@@ -48,18 +48,14 @@ orchestrator branch on top of the analysis branch, and the analysis branch on to
 
 ## Analyses, checkpoints and tags
 
-- **One branch per analysis**, cut from `main` (`analysis2`, ...). Its step-by-step plan is in that branch's
-  `README.md` ("Analysis plan"); `main`'s README holds only a skeleton.
-- **`X.9` steps are stop-and-review checkpoints.** Surface the diagnostics and prompt a discussion (with the
-  PI where the plan says so) instead of proceeding. Do not pre-decide the outcome, and do not start the next
-  step until the user signs the checkpoint off.
-- **Archived analysis:** the completed `model1` to `model5` analysis (through step 4.9: convergence,
-  recovery, GoF, PPC) is on branch `analysis1` (tag `analysis1-v1.0`). Consult it for its 16-step plan and
-  findings.
-- **Baseline tags:** `analysis1-v1.0` marks the archived model1-5 world; `unified-pipeline-v1.0` marks the
-  earlier unified-pipeline `main` (the first state CI-green on all tiers on real EMC2); `v1.2` marks the
-  clean-slate generic `main` (no model definitions, generic eval knobs), CI-green on all tiers on
-  2026-11-24. Branch from any of them with `git switch -c <name> <tag>`.
+- **One branch per analysis**, cut from `main`. Its plan and status are in that branch's `ANALYSIS.md` (the older `analysis1` and `analysis2` still hold them in their README until the convention in `guides/analyses.md` is applied). `main`'s README is the only primary README; the plan skeleton is in `guides/analyses.md`.
+- **`X.9` steps are stop-and-review checkpoints.** Surface the diagnostics and prompt a discussion (with the PI where the plan says so). Do not pre-decide the outcome, and do not start the next step until the user signs the checkpoint off.
+- **Tags:**
+  - `analysis1-v1.0`: the archived `model1` to `model5` analysis (branch `analysis1`). **INVALID**: the race clock was cue-locked (README, "Time bases"). The tag was moved on 2026-12-18 to the commit that adds the INVALID banner.
+  - `unified-pipeline-v1.0`: the first unified-pipeline `main`, CI-green on all tiers on real EMC2.
+  - `v1.1`: EMC2 3.5.0 and the fail-loudly release.
+  - `v1.2`: the clean-slate generic `main` (no model definitions, generic eval knobs) plus the time-base fix. The tag was moved on 2026-12-18 from b521db0 (CI-green on all tiers on 2026-11-24) to the time-base fix. L1, L2, L3 and the image workflow were all green on f1ce003 on 2026-12-18; the tag sits on the docs-only commit that records this.
+  - Branch from a tag with `git switch -c <name> <tag>`. Version history: `CHANGELOG.md`.
 
 ## Commands
 

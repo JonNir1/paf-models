@@ -87,8 +87,8 @@ load_fixture_raw <- function() {
 
 load_fixture_data <- function() {
   filter_data(load_fixture_raw(),
-              min_rt               = MIN_SACCADE_CUTOFF,
-              max_rt               = MAX_SACCADE_CUTOFF,
+              min_cue_rt           = LATE_SACCADE_MIN_CUE,
+              max_rt               = RT_MAX_SEARCH,
               allow_target_repeats = ALLOW_TARGET_REPEAT)
 }
 

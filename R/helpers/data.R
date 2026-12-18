@@ -16,28 +16,37 @@ library(dplyr)
 
 
 #' Apply RT cutoffs and optional trial-level exclusions.
-#' @param data               A data frame / tibble.
+#'
+#' The two bounds live on different clocks (see "Time bases" in R/config.R): the
+#' lower bound is the cue-locked early/late saccade boundary, applied to
+#' `cue_rt`; the upper bound truncates the search-locked race time `rt`.
+#'
+#' @param data               A data frame / tibble with `cue_rt` and `rt`.
 #' @param experiment         1, 2, "exp_1", or "exp_2". NULL keeps all. Default NULL.
-#' @param min_rt             Lower RT bound (inclusive). Default 0.
-#' @param max_rt             Upper RT bound (inclusive). Default Inf.
+#' @param min_cue_rt         Lower bound on the cue-locked latency `cue_rt` (s,
+#'   inclusive). Default `LATE_SACCADE_MIN_CUE` (so `rt` is never negative).
+#' @param max_rt             Upper bound on the search-locked race time `rt` (s,
+#'   inclusive). Default Inf.
 #' @param allow_target_repeats If FALSE, drops repeated-target trials. Default TRUE.
 #' @return Filtered tibble with constant-valued columns dropped.
 filter_data <- function(data,
                         experiment           = NULL,
-                        min_rt               = 0,
+                        min_cue_rt           = LATE_SACCADE_MIN_CUE,
                         max_rt               = Inf,
                         allow_target_repeats = TRUE) {
-  required_cols <- c("rt", "is_target_repeated")
+  required_cols <- c("cue_rt", "rt", "is_target_repeated")
   if (!is.null(experiment)) required_cols <- c(required_cols, "experiment")
   missing_cols <- setdiff(required_cols, names(data))
   if (length(missing_cols) > 0) {
     stop(sprintf("Missing required columns: %s", paste(missing_cols, collapse = ", ")))
   }
-  if (max_rt < min_rt) {
-    stop(sprintf("Invalid range: max_rt (%s) cannot be lower than min_rt (%s)", max_rt, min_rt))
+  if (max_rt + CUE_SEARCH_SOA < min_cue_rt) {
+    stop(sprintf(paste0("Invalid range: max_rt (%s, search-locked) ends before min_cue_rt ",
+                        "(%s, cue-locked; = %s search-locked)"),
+                 max_rt, min_cue_rt, min_cue_rt - CUE_SEARCH_SOA))
   }
 
-  data_filtered <- data %>% filter(rt >= min_rt, rt <= max_rt)
+  data_filtered <- data %>% filter(cue_rt >= min_cue_rt, rt <= max_rt)
 
   if (!is.null(experiment)) {
     target_exp <- switch(
@@ -137,8 +146,10 @@ TargetAtLoc <- function(df) {
 # (Python source has typo "incongurent"; handle both spellings)
 .parse_cue_at_prev <- function(x) as.character(x) %in% c("1", "congruent")
 
-# Read one raw experiment CSV and return the 15-column intermediate tibble.
+# Read one raw experiment CSV and return the 16-column intermediate tibble.
 # Applies per-experiment column renaming, cue_size logic, and S construction.
+# `cue_rt` is the raw cue-locked latency; `rt` is the search-locked race time.
+# Both come from the raw millisecond value, so no float drift at the boundaries.
 .read_one_experiment <- function(exp_id, data_dir) {
   path <- file.path(data_dir, sprintf("exp%d", exp_id), sprintf("Exp%d_clean.csv", exp_id))
   if (!file.exists(path)) stop(sprintf("Raw data file not found: %s", path))
@@ -199,13 +210,14 @@ TargetAtLoc <- function(df) {
     mutate(
       experiment            = sprintf("exp_%d", exp_id),
       search_difficulty     = toupper(search_difficulty),
-      rt                    = as.numeric(saccade_onset) / 1000.0,
+      cue_rt                = as.numeric(saccade_onset) / 1000.0,
+      rt                    = (as.numeric(saccade_onset) - round(CUE_SEARCH_SOA * 1000)) / 1000.0,
       R                     = as.integer(as.numeric(saccade_location)),
       is_target_repeated    = .parse_reploc(reploc),
       is_cue_at_prev_target = .parse_cue_at_prev(ReplocCue)
     ) %>%
     select(experiment, subjects, block, trial_in_block, trials,
-           rt, R, S, search_difficulty, target_location, cue_location, cue_size,
+           cue_rt, rt, R, S, search_difficulty, target_location, cue_location, cue_size,
            is_target_repeated, is_cue_at_prev_target, prev_target_location)
 }
 
@@ -235,20 +247,26 @@ TargetAtLoc <- function(df) {
 #' raw CSV `search_difficulty` field; any disagreement is a hard error.
 #'
 #' @param data_dir             Root data directory (must contain exp1/ and exp2/).
-#' @param min_rt               Lower RT bound in seconds (inclusive). Default 0.
-#' @param max_rt               Upper RT bound in seconds (inclusive). Default Inf.
+#' @param min_cue_rt           Lower bound on the cue-locked latency `cue_rt` in
+#'   seconds (inclusive): the early/late saccade boundary. Default
+#'   `LATE_SACCADE_MIN_CUE`.
+#' @param max_rt               Upper bound on the search-locked race time `rt` in
+#'   seconds (inclusive). Default Inf.
 #' @param allow_target_repeats If FALSE, drops repeated-target trials. Default TRUE.
 #' @param difficulties         Character vector of search-difficulty levels to
 #'   keep (subset of EASY/MIXED/DIFFICULT, case-insensitive). NULL (default)
 #'   keeps all. E.g. `c("EASY","DIFFICULT")` drops the MIXED trials.
-#' @return Filtered tibble ready for EMC2::design().
+#' @return Filtered tibble ready for EMC2::design(). `rt` (search-locked) is the
+#'   race clock EMC2 reads; `cue_rt` (cue-locked) is kept for the early/late split.
 load_data <- function(data_dir             = DATA_DIR,
-                      min_rt               = 0,
+                      min_cue_rt           = LATE_SACCADE_MIN_CUE,
                       max_rt               = Inf,
                       allow_target_repeats = TRUE,
                       difficulties         = NULL) {
-  if (max_rt < min_rt)
-    stop(sprintf("Invalid range: max_rt (%s) cannot be lower than min_rt (%s)", max_rt, min_rt))
+  if (max_rt + CUE_SEARCH_SOA < min_cue_rt)
+    stop(sprintf(paste0("Invalid range: max_rt (%s, search-locked) ends before min_cue_rt ",
+                        "(%s, cue-locked; = %s search-locked)"),
+                 max_rt, min_cue_rt, min_cue_rt - CUE_SEARCH_SOA))
 
   data <- bind_rows(
     .read_one_experiment(1L, data_dir),
@@ -289,7 +307,7 @@ load_data <- function(data_dir             = DATA_DIR,
   }
 
   # Filtering — delegates to existing filter_data()
-  filter_data(data, min_rt = min_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats)
+  filter_data(data, min_cue_rt = min_cue_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats)
 }
 
 
@@ -300,7 +318,7 @@ load_data <- function(data_dir             = DATA_DIR,
 # STRUCTURAL_UNIDENTIFIABLE_PATTERN: top-level assignment, self-contained RHS).
 # The runners own the data location, RT cutoffs and target-repeat rule (project
 # config), so declaring any of those is an error; no declaration = list().
-MODEL_DATA_RESERVED_ARGS <- c("data_dir", "min_rt", "max_rt", "allow_target_repeats")
+MODEL_DATA_RESERVED_ARGS <- c("data_dir", "min_cue_rt", "max_rt", "allow_target_repeats")
 
 #' Extra load_data() arguments a model script declares via `MODEL_DATA_ARGS`.
 #'
@@ -328,7 +346,8 @@ model_data_args <- function(model_script) {
 }
 
 
-#' load_data() with the project RT cutoffs and target-repeat rule plus a model's
+#' load_data() with the project RT bounds (LATE_SACCADE_MIN_CUE on the cue-locked
+#' latency, RT_MAX_SEARCH on the search-locked race time) and target-repeat rule plus a model's
 #' declared MODEL_DATA_ARGS. The one call every runner uses to load a model's data.
 #'
 #' @param model_script Path of the model script (see model_data_args()).
@@ -337,7 +356,7 @@ load_model_data <- function(model_script) {
   extra <- model_data_args(model_script)
   if (length(extra) > 0L)
     message(sprintf("MODEL_DATA_ARGS of %s: %s", basename(model_script), paste(deparse(extra), collapse = "")))
-  do.call(load_data, c(list(min_rt = MIN_SACCADE_CUTOFF, max_rt = MAX_SACCADE_CUTOFF,
+  do.call(load_data, c(list(min_cue_rt = LATE_SACCADE_MIN_CUE, max_rt = RT_MAX_SEARCH,
                             allow_target_repeats = ALLOW_TARGET_REPEAT),
                        extra))
 }
