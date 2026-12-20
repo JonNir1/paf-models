@@ -29,6 +29,18 @@ test_that("filter_data: lower bound applies to cue_rt, upper bound to rt, both i
   expect_equal(nrow(out), sum(fx$cue_rt >= 0.5 & fx$rt <= 0.8))
 })
 
+# Reason: the t0-floor probes (R/fit/probe_*.R) change the data; the production default must stay a no-op
+# and a shift beyond EMC2's 0.05 s floor would let the race start before the display.
+test_that("apply_rt_probe: no-op by default, min_rt inclusive and applied before the shift, shift capped at 0.05", {
+  df <- data.frame(rt = c(0.08, 0.119, 0.12, 0.5))
+  expect_identical(apply_rt_probe(df)$rt, df$rt)
+  expect_equal(apply_rt_probe(df, min_rt = 0.12)$rt, c(0.12, 0.5))
+  expect_equal(suppressMessages(apply_rt_probe(df, min_rt = 0.12, rt_shift = 0.05))$rt, c(0.17, 0.55))
+  expect_equal(attr(apply_rt_probe(df, rt_shift = 0.05), "rt_shift"), 0.05)
+  for (bad in list(-0.01, 0.051, NA_real_, c(0.01, 0.02)))
+    expect_error(apply_rt_probe(df, rt_shift = bad), "rt_shift")
+})
+
 # Both filtered columns become constant and are then dropped, so assert on the
 # row counts rather than on the (absent) column.
 test_that("filter_data: experiment and target-repeat filters keep the right rows", {

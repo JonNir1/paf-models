@@ -256,13 +256,20 @@ TargetAtLoc <- function(df) {
 #' @param difficulties         Character vector of search-difficulty levels to
 #'   keep (subset of EASY/MIXED/DIFFICULT, case-insensitive). NULL (default)
 #'   keeps all. E.g. `c("EASY","DIFFICULT")` drops the MIXED trials.
+#' @param min_rt               PROBE ONLY. Extra lower bound on the search-locked `rt`
+#'   (s, inclusive), applied after the project filters. NULL (default) = none.
+#' @param rt_shift             PROBE ONLY. Constant (s) added to `rt` after all
+#'   filtering, so EMC2's `t0 >= 0.05` floor sits `rt_shift` lower on the true clock.
+#'   Default 0. See apply_rt_probe().
 #' @return Filtered tibble ready for EMC2::design(). `rt` (search-locked) is the
 #'   race clock EMC2 reads; `cue_rt` (cue-locked) is kept for the early/late split.
 load_data <- function(data_dir             = DATA_DIR,
                       min_cue_rt           = LATE_SACCADE_MIN_CUE,
                       max_rt               = Inf,
                       allow_target_repeats = TRUE,
-                      difficulties         = NULL) {
+                      difficulties         = NULL,
+                      min_rt               = NULL,
+                      rt_shift             = 0) {
   if (max_rt + CUE_SEARCH_SOA < min_cue_rt)
     stop(sprintf(paste0("Invalid range: max_rt (%s, search-locked) ends before min_cue_rt ",
                         "(%s, cue-locked; = %s search-locked)"),
@@ -307,7 +314,45 @@ load_data <- function(data_dir             = DATA_DIR,
   }
 
   # Filtering — delegates to existing filter_data()
-  filter_data(data, min_cue_rt = min_cue_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats)
+  data <- filter_data(data, min_cue_rt = min_cue_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats)
+  apply_rt_probe(data, min_rt = min_rt, rt_shift = rt_shift)
+}
+
+
+#' Probe-only RT adjustments for the t0-floor probes (R/fit/probe_*.R).
+#'
+#' LBA depends on `rt - t0` only, so adding `rt_shift` to every `rt` leaves the
+#' likelihood unchanged but moves EMC2's `t0 >= 0.05` floor to `true t0 >= 0.05 - rt_shift`
+#' (true t0 = fitted t0 - rt_shift). `rt_shift = 0.05` makes the floor `true t0 >= 0`
+#' (race cannot start before search onset); larger shifts would permit a race that
+#' starts before the display, so the value is capped at the EMC2 floor. `min_rt` drops
+#' trials faster than the cut BEFORE the shift. The production pipeline never sets
+#' either (both default to no-op), and simulation windows are NOT adjusted, so
+#' probe fits are for fitting only (no recovery, PPC or BF).
+#'
+#' @param data     Tibble with search-locked `rt`.
+#' @param min_rt   NULL, or lower bound on `rt` (s, inclusive).
+#' @param rt_shift Constant in [0, 0.05] (s) added to `rt`.
+#' @return `data` filtered and shifted; the shift is recorded in `attr(, "rt_shift")`.
+apply_rt_probe <- function(data, min_rt = NULL, rt_shift = 0) {
+  t0_floor <- 0.05   # EMC2::LBA()$bound for t0 (same constant as EMC2_LBA_MIN_T0 in fit_config.R)
+  if (!is.numeric(rt_shift) || length(rt_shift) != 1L || !is.finite(rt_shift) ||
+      rt_shift < 0 || rt_shift > t0_floor)
+    stop(sprintf("rt_shift must be a single number in [0, %s] (EMC2's t0 floor)", t0_floor), call. = FALSE)
+  if (!is.null(min_rt)) {
+    if (!is.numeric(min_rt) || length(min_rt) != 1L || !is.finite(min_rt))
+      stop("min_rt must be NULL or a single finite number", call. = FALSE)
+    n_before <- nrow(data)
+    data     <- data[data$rt >= min_rt, , drop = FALSE]
+    message(sprintf("PROBE min_rt = %s dropped %d of %d rows (%.1f%%)",
+                    min_rt, n_before - nrow(data), n_before, 100 * (n_before - nrow(data)) / n_before))
+  }
+  if (rt_shift > 0) {
+    data$rt <- data$rt + rt_shift
+    message(sprintf("PROBE rt_shift = %s added to rt (race clock now %s s after search onset)", rt_shift, rt_shift))
+  }
+  attr(data, "rt_shift") <- rt_shift
+  data
 }
 
 
