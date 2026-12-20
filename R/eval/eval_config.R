@@ -18,7 +18,7 @@ RECOVERY_EVAL_DIR <- file.path(EVAL_DIR, "parameter_recovery")
 # discover_model_names() drops (NA = none), e.g. to keep sensitivity fits out of the main set.
 # analysis2: the prior-sensitivity fits (`<model>_sd<scale>`, see R/fit/helpers/pt_family.R) are
 # excluded by default; an explicit MODEL_NAMES may still name them (check_model_names()).
-if (!exists("MODEL_EXCLUDE_PATTERN")) MODEL_EXCLUDE_PATTERN <- "_sd[0-9.]+$"
+if (!exists("MODEL_EXCLUDE_PATTERN")) MODEL_EXCLUDE_PATTERN <- "_sd[0-9.]+$|^probe_"
 
 
 #' Discover fitted-model names in a directory (the active model set).

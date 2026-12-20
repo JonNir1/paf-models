@@ -134,9 +134,12 @@ pt_effect_priors <- function(scale = pt_prior_sd_scale()) {
 #' @param data     Data frame from load_model_data() (MIXED-free).
 #' @param n_chains Passed to make_emc().
 #' @param pt_on    Subset of c("v", "A", "B") that PrevTargetAtLoc enters.
+#' @param t0_mu    Prior mean of the t0 intercept (log scale). Default T0_MU; only the
+#'   t0 probes (R/fit/probe_*.R) pass another value, because their feasible t0 range differs.
 #' @return An emc object.
-build_pt_model <- function(data, n_chains, pt_on = character()) {
+build_pt_model <- function(data, n_chains, pt_on = character(), t0_mu = T0_MU) {
   f       <- pt_formulas(pt_on)
+  intercept_mu <- replace(PT_INTERCEPT_MU, "t0", t0_mu)
   priors  <- pt_effect_priors()
   effects <- setdiff(pt_param_names(pt_on), names(PT_INTERCEPT_MU))
   missing <- setdiff(effects, intersect(names(priors$mu), names(priors$sd)))
@@ -150,7 +153,7 @@ build_pt_model <- function(data, n_chains, pt_on = character()) {
     sv_formula = f$sv,
     B_formula  = f$B,
     A_formula  = f$A,
-    extra_mu   = c(PT_INTERCEPT_MU, priors$mu[effects]),
+    extra_mu   = c(intercept_mu, priors$mu[effects]),
     extra_sd   = c(PT_INTERCEPT_SD, priors$sd[effects]),
     functions  = LBA_FUNCTIONS[c("TargetAtLoc", "SearchDifficulty", "PrevTargetAtLoc")]
   )

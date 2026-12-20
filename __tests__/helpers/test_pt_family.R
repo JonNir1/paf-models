@@ -136,6 +136,25 @@ test_that("a prior-sensitivity scale gives each script a distinct MODEL_NAME, hi
   expect_silent(check_model_names(c("pt_vB", "pt_vB_sd0.5"), dir))   # explicit names bypass the exclusion
 })
 
+# Reason: a probe whose declared data args, t0 prior and name drift apart would silently test the wrong thing
+# or overwrite a main fit; probes must also stay out of the default eval set.
+test_that("t0 probes: pt_null with only the data change and t0 prior midpoint differing, own names, hidden from eval", {
+  probes <- list(probe_pt_null_cut   = list(args = list(min_rt = 0.12),    lower_edge = 0.12),
+                 probe_pt_null_shift = list(args = list(rt_shift = 0.05), lower_edge = 0.13))
+  base <- captured_build(file.path(ROOT, "R", "fit", "pt_null.R"))
+  for (nm in names(probes)) {
+    script <- file.path(ROOT, "R", "fit", paste0(nm, ".R"))
+    expect_identical(model_script_name(script), nm)
+    expect_identical(model_data_args(script), c(list(difficulties = c("EASY", "DIFFICULT")), probes[[nm]]$args))
+    got <- captured_build(script)
+    expect_equal(got$extra_mu[["t0"]], log(mean(c(0.05, probes[[nm]]$lower_edge))))
+    expect_equal(got$extra_mu[names(got$extra_mu) != "t0"], base$extra_mu[names(base$extra_mu) != "t0"])
+    expect_identical(got$extra_sd, base$extra_sd)
+    expect_false(grepl(MODEL_EXCLUDE_PATTERN, "pt_null"))
+    expect_true(grepl(MODEL_EXCLUDE_PATTERN, nm))
+  }
+})
+
 test_that("every pt script's MODEL_DATA_ARGS reads as the MIXED-free subset", {
   for (script in PT_SCRIPTS)
     expect_identical(model_data_args(script), list(difficulties = c("EASY", "DIFFICULT")), label = basename(script))
