@@ -12,11 +12,14 @@
 #'   compute_choice_proportions() -- predicted vs obs saccade target fractions
 #'   compute_qpf_table()          -- predicted vs obs RT quantile functions
 #'                                   (marginal, or stratified by response type)
+#'   compute_rt_density_table()   -- binned RT density (total + fast/late mixture sub-densities)
+#'   ppc_rt_label()               -- RT axis label for "search" vs "cue" time_base
 #'   plot_ppc_dist_stats()        -- violin/jitter of the KS D statistic
 #'   plot_ppc_choice()            -- predicted ribbon + observed points (choice)
 #'   plot_ppc_qpf()               -- marginal QPF overlay
 #'   plot_ppc_qpf_by_response()   -- QPF stratified by T/D/E response type
 #'   plot_ppc_cdf()               -- defective CDF reconstructed from QPF + choice
+#'   plot_ppc_rt_density()        -- bimodal RT density ribbon + observed step overlay
 #'
 #' Dependencies: dplyr, ggplot2 (plots only).
 #' Source chain: ppc.R -> eval_config.R -> config.R, utils.R
@@ -62,6 +65,29 @@ source(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), "R", "utils.R"))
 # whatever models are present in a plot's data (generic, not a fixed family).
 # model_colors() is defined in R/eval/eval_config.R (sourced by the driver).
 .model_colors <- function(df) model_colors(sort(unique(as.character(df$model))))
+
+
+#' Resolve a single RT axis label from one or more model `time_base` tags.
+#'
+#' Errors if models on incompatible clocks (`"search"` vs `"cue"`) are combined
+#' on the same RT axis.
+#'
+#' @param time_base Character vector of `"search"` and/or `"cue"` (default `"search"`).
+#' @return `"RT from search onset (s)"` or `"RT from cue onset (s)"`.
+ppc_rt_label <- function(time_base = "search") {
+  if (is.null(time_base) || length(time_base) == 0L) time_base <- "search"
+  tbs <- unique(as.character(time_base))
+  bad <- setdiff(tbs, c("search", "cue"))
+  if (length(bad) > 0L) {
+    stop(sprintf("Invalid time_base '%s': expected 'search' or 'cue'.", paste(bad, collapse = ", ")),
+         call. = FALSE)
+  }
+  if (length(tbs) > 1L) {
+    stop("Cannot plot models with different time_base clocks ('search' vs 'cue') on the same RT axis; subset MODEL_NAMES.",
+         call. = FALSE)
+  }
+  if (tbs == "cue") "RT from cue onset (s)" else "RT from search onset (s)"
+}
 
 
 # =============================================================================
@@ -263,6 +289,113 @@ compute_qpf_table <- function(ppc_list, obs_data, model_name,
 
 
 # =============================================================================
+# compute_rt_density_table()
+# =============================================================================
+
+#' Binned RT density table: observed vs posterior predictive (plus fast/late sub-densities).
+#'
+#' Evaluates histogram densities `count / (N_cell * bin_width)` on shared regular
+#' bins (default 25 ms width, matching Toledano et al., 2024 Figs. 3 & 8) so a
+#' bimodal fast/late trough around ~230 ms is resolved directly. When simulated
+#' draws carry `mixture_component` (`"fast"` / `"late"`), also emits additive
+#' `"fast"` and `"late"` sub-density rows (`d_fast + d_late = d_total` per draw).
+#'
+#' @param ppc_list   List of T simulated data frames (each with `rt`, plus optional
+#'                   `mixture_component`).
+#' @param obs_data   Observed data frame with `rt` and `group_vars`.
+#' @param model_name Character model identifier.
+#' @param bin_width  Histogram bin width in seconds (default `0.025`). Ignored if `breaks` given.
+#' @param breaks     Optional numeric vector of strictly increasing bin edges.
+#' @param group_vars Character vector of grouping columns (default `"experiment"`;
+#'                   pass `character(0)` to pool all rows).
+#' @return Long-format `data.frame` with columns: `model`, `<group_vars>`,
+#'   `component` (`"total"`, plus `"fast"` and `"late"` when present),
+#'   `bin_lo`, `bin_hi`, `bin_mid`, `obs_density`, `pred_median`, `pred_ci_lo`, `pred_ci_hi`.
+compute_rt_density_table <- function(ppc_list, obs_data, model_name,
+                                     bin_width = 0.025, breaks = NULL,
+                                     group_vars = "experiment") {
+  if (is.null(breaks)) {
+    all_rts <- c(obs_data$rt, unlist(lapply(ppc_list, function(d) d$rt), use.names = FALSE))
+    all_rts <- all_rts[is.finite(all_rts)]
+    if (length(all_rts) == 0L) return(data.frame())
+    lo <- floor(min(all_rts) / bin_width) * bin_width
+    hi <- ceiling(max(all_rts) / bin_width) * bin_width
+    if (hi <= lo) hi <- lo + bin_width
+    breaks <- seq(lo, hi, by = bin_width)
+  } else {
+    if (!is.numeric(breaks) || length(breaks) < 2L || anyNA(breaks) || any(diff(breaks) <= 0)) {
+      stop("breaks must be a strictly increasing numeric vector of length >= 2.", call. = FALSE)
+    }
+  }
+
+  n_bins <- length(breaks) - 1L
+  widths <- diff(breaks)
+  mids   <- breaks[-length(breaks)] + widths / 2
+
+  bin_counts <- function(x) {
+    x <- x[is.finite(x) & x >= breaks[1L] & x <= breaks[length(breaks)]]
+    if (length(x) == 0L) return(integer(n_bins))
+    graphics::hist(x, breaks = breaks, plot = FALSE, include.lowest = TRUE, right = TRUE)$counts
+  }
+
+  has_mix <- length(ppc_list) > 0L &&
+    all(vapply(ppc_list, function(d) "mixture_component" %in% names(d), logical(1)))
+  components <- if (has_mix) c("total", "fast", "late") else "total"
+
+  use_groups <- length(group_vars) > 0L
+  conditions <- if (use_groups) .conditions(obs_data, group_vars) else data.frame(.all = 1L)
+
+  rows <- lapply(seq_len(nrow(conditions)), function(r) {
+    cond    <- conditions[r, , drop = FALSE]
+    obs_sel <- if (use_groups) .in_cell(obs_data, cond, group_vars) else rep(TRUE, nrow(obs_data))
+    n_obs   <- sum(obs_sel)
+    if (n_obs == 0L) return(NULL)
+
+    obs_tot_dens <- bin_counts(obs_data$rt[obs_sel]) / (n_obs * widths)
+
+    comp_dfs <- lapply(components, function(comp_name) {
+      draw_mat <- vapply(ppc_list, function(d) {
+        sim_sel <- if (use_groups) .in_cell(d, cond, group_vars) else rep(TRUE, nrow(d))
+        n_cell  <- sum(sim_sel)
+        if (n_cell == 0L) return(rep(NA_real_, n_bins))
+        sub_sel <- if (comp_name == "total") {
+          sim_sel
+        } else {
+          sim_sel & !is.na(d$mixture_component) & as.character(d$mixture_component) == comp_name
+        }
+        bin_counts(d$rt[sub_sel]) / (n_cell * widths)
+      }, numeric(n_bins))
+
+      if (!is.matrix(draw_mat)) draw_mat <- matrix(draw_mat, nrow = n_bins)
+
+      base_cols <- c(
+        list(model = rep(model_name, n_bins)),
+        if (use_groups) lapply(.cell_cols(cond, group_vars), rep, times = n_bins) else list(),
+        list(
+          component   = rep(comp_name, n_bins),
+          bin_lo      = breaks[-length(breaks)],
+          bin_hi      = breaks[-1L],
+          bin_mid     = mids,
+          obs_density = if (comp_name == "total") obs_tot_dens else rep(NA_real_, n_bins),
+          pred_median = apply(draw_mat, 1L, stats::median, na.rm = TRUE),
+          pred_ci_lo  = apply(draw_mat, 1L, stats::quantile, probs = 0.05, na.rm = TRUE, names = FALSE),
+          pred_ci_hi  = apply(draw_mat, 1L, stats::quantile, probs = 0.95, na.rm = TRUE, names = FALSE)
+        )
+      )
+      as.data.frame(base_cols, stringsAsFactors = FALSE)
+    })
+    do.call(rbind, comp_dfs)
+  })
+
+  kept <- Filter(Negate(is.null), rows)
+  if (length(kept) == 0L) return(data.frame())
+  out <- do.call(rbind, kept)
+  rownames(out) <- NULL
+  out
+}
+
+
+# =============================================================================
 # Plot builders (require ggplot2; not called from CI test suite)
 # =============================================================================
 
@@ -335,9 +468,10 @@ plot_ppc_choice <- function(choice_df, x_var = ppc_x_var()) {
 #' @param qpf_df  Output of compute_qpf_table() with by_response=FALSE (default).
 #' @param x_var   Grouping column for the x-axis (default: ppc_x_var()).
 #' @return A ggplot, faceted by model x quantile.
-plot_ppc_qpf <- function(qpf_df, x_var = ppc_x_var()) {
+plot_ppc_qpf <- function(qpf_df, x_var = ppc_x_var(), time_base = "search") {
   library(ggplot2)
   stopifnot(x_var %in% names(qpf_df))
+  rt_lab <- ppc_rt_label(time_base)
   qpf_df$x_val   <- factor(qpf_df[[x_var]])
   qpf_df$q_label <- sprintf("q%02.0f", qpf_df$quantile * 100)
   ggplot(qpf_df, aes(x_val, group = 1L)) +
@@ -346,7 +480,7 @@ plot_ppc_qpf <- function(qpf_df, x_var = ppc_x_var()) {
     geom_line(aes(y = pred_median), colour = "#2c7fb8", linewidth = 0.8) +
     geom_point(aes(y = obs), colour = "#d7301f", size = 2) +
     facet_grid(q_label ~ model) +
-    labs(x = x_var, y = "RT from search onset (s)",
+    labs(x = x_var, y = rt_lab,
          title = sprintf("QPF: predicted vs observed RT quantiles by %s (step 4)", x_var),
          subtitle = "Blue line + ribbon = posterior predictive median + 90% CI; red = observed") +
     theme_bw(base_size = 12) +
@@ -363,10 +497,11 @@ plot_ppc_qpf <- function(qpf_df, x_var = ppc_x_var()) {
 #' @param qpf_resp_df  Output of compute_qpf_table(by_response = TRUE).
 #' @param x_var        Grouping column for the x-axis (default: ppc_x_var()).
 #' @return A ggplot, faceted by quantile x response_type, coloured by model.
-plot_ppc_qpf_by_response <- function(qpf_resp_df, x_var = ppc_x_var()) {
+plot_ppc_qpf_by_response <- function(qpf_resp_df, x_var = ppc_x_var(), time_base = "search") {
   library(ggplot2)
   stopifnot("response_type" %in% names(qpf_resp_df),
             x_var %in% names(qpf_resp_df))
+  rt_lab <- ppc_rt_label(time_base)
 
   resp_labels <- c(T = "target", D = "difficult distractor", E = "easy distractor")
   qpf_resp_df$x_val     <- factor(qpf_resp_df[[x_var]])
@@ -383,7 +518,7 @@ plot_ppc_qpf_by_response <- function(qpf_resp_df, x_var = ppc_x_var()) {
     facet_grid(q_label ~ resp_label) +
     scale_colour_manual(values = .model_colors(qpf_resp_df)) +
     scale_fill_manual(values = .model_colors(qpf_resp_df)) +
-    labs(x = x_var, y = "RT from search onset (s)",
+    labs(x = x_var, y = rt_lab,
          title = sprintf("QPF by response type: predicted vs observed by %s (step 4)", x_var),
          subtitle = paste0("Coloured line + ribbon = posterior predictive median + 90% CI; ",
                            "open circle = observed")) +
@@ -412,10 +547,11 @@ plot_ppc_qpf_by_response <- function(qpf_resp_df, x_var = ppc_x_var()) {
 #'                     PPC_GROUP_VARS); they are the merge keys of the two tables.
 #' @return A ggplot, faceted by response_type (rows) x x_facet (columns).
 plot_ppc_cdf <- function(qpf_resp_df, choice_df, x_facet = ppc_x_var(group_vars),
-                         group_vars = PPC_GROUP_VARS) {
+                         group_vars = PPC_GROUP_VARS, time_base = "search") {
   library(ggplot2)
   stopifnot("response_type" %in% names(qpf_resp_df),
             x_facet %in% group_vars)
+  rt_lab <- ppc_rt_label(time_base)
 
   # ---- Merge QPF with choice proportions ----
   merge_keys <- c("model", group_vars, "response_type")
@@ -466,11 +602,62 @@ plot_ppc_cdf <- function(qpf_resp_df, choice_df, x_facet = ppc_x_var(group_vars)
     facet_grid(resp_label ~ facet_x) +
     scale_colour_manual(values = .model_colors(cdf_df)) +
     scale_fill_manual(values = .model_colors(cdf_df)) +
-    labs(x = "RT from search onset (s)",
+    labs(x = rt_lab,
          y = "p(RT ≤ t,  R = r)",
          title = sprintf("Defective CDF by %s (step 4)", x_facet),
          subtitle = paste0("Black = observed; coloured = predicted median + 90% CI ",
                            "(reconstructed from QPF x choice proportion)")) +
+    theme_bw(base_size = 12) +
+    theme(legend.position = "bottom")
+}
+
+
+#' Bimodal RT density PPC plot: observed histogram density vs predictive ribbon (+ fast/late components).
+#'
+#' @param density_df Output of `compute_rt_density_table()`.
+#' @param time_base  `"search"` or `"cue"` (or vector across plotted models).
+#' @param group_vars Grouping columns used to build `density_df` (default `"experiment"`).
+#' @return A `ggplot` object.
+plot_ppc_rt_density <- function(density_df, time_base = "search", group_vars = "experiment") {
+  library(ggplot2)
+  rt_lab  <- ppc_rt_label(time_base)
+  tot_df  <- density_df[density_df$component == "total", , drop = FALSE]
+  sub_df  <- density_df[density_df$component %in% c("fast", "late"), , drop = FALSE]
+
+  p <- ggplot() +
+    geom_col(data = tot_df,
+             aes(x = bin_mid, y = obs_density, width = bin_hi - bin_lo),
+             fill = "grey85", colour = "grey55", linewidth = 0.25) +
+    geom_ribbon(data = tot_df,
+                aes(x = bin_mid, ymin = pred_ci_lo, ymax = pred_ci_hi),
+                fill = "#2c7fb8", alpha = 0.25) +
+    geom_line(data = tot_df,
+              aes(x = bin_mid, y = pred_median),
+              colour = "#2c7fb8", linewidth = 0.85)
+
+  if (nrow(sub_df) > 0L) {
+    sub_df$component <- factor(sub_df$component, levels = c("fast", "late"))
+    p <- p +
+      geom_line(data = sub_df,
+                aes(x = bin_mid, y = pred_median, colour = component),
+                linetype = "dashed", linewidth = 0.75) +
+      scale_colour_manual(values = c(fast = "#d7301f", late = "#238b45"),
+                          name = "mixture component")
+  }
+
+  if (length(group_vars) > 0L && all(group_vars %in% names(density_df))) {
+    rhs <- paste(group_vars, collapse = " + ")
+    p <- p + facet_grid(stats::as.formula(sprintf("model ~ %s", rhs)))
+  } else {
+    p <- p + facet_wrap(~model)
+  }
+
+  p +
+    labs(x = rt_lab,
+         y = "density (1/s)",
+         title = "PPC RT density distribution (step 4)",
+         subtitle = paste0("Grey bars = observed; blue ribbon/line = total predictive median + 90% CI",
+                           if (nrow(sub_df) > 0L) "; dashed = fast/late mixture components" else "")) +
     theme_bw(base_size = 12) +
     theme(legend.position = "bottom")
 }

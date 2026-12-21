@@ -379,3 +379,45 @@ test_that("log_lik_per_trial delegates to mixture $trial_log_likelihood and post
   non_mix <- list(list(model = function() list(type = "RACE"), data = list(s1 = dadm)))
   expect_error(posterior_mixture_prob(non_mix), "requires a fitted mixture LBA model")
 })
+
+
+test_that("compute_rt_density_table and ppc_rt_label: additive fast/late mixture sub-densities and dynamic clock axis labels", {
+  source_root("R/eval/eval_config.R")
+  source_root("R/eval/helpers/ppc.R")
+
+  expect_identical(ppc_rt_label("search"), "RT from search onset (s)")
+  expect_identical(ppc_rt_label(c("cue", "cue")), "RT from cue onset (s)")
+  expect_error(ppc_rt_label(c("search", "cue")), "different time_base clocks")
+
+  obs <- data.frame(
+    experiment = rep(c("exp_1", "exp_2"), each = 10L),
+    rt         = c(rep(0.16, 4), rep(0.36, 6), rep(0.17, 5), rep(0.38, 5)),
+    stringsAsFactors = FALSE
+  )
+  draws <- lapply(1:6, function(i) {
+    data.frame(
+      experiment        = obs$experiment,
+      rt                = obs$rt + (i - 3.5) * 0.002,
+      mixture_component = factor(c(rep("fast", 4), rep("late", 6), rep("fast", 5), rep("late", 5)),
+                                 levels = c("fast", "late")),
+      stringsAsFactors  = FALSE
+    )
+  })
+
+  breaks <- seq(0.05, 0.55, by = 0.05)
+  dens   <- compute_rt_density_table(draws, obs, "mix_m", breaks = breaks, group_vars = "experiment")
+  expect_setequal(unique(dens$component), c("total", "fast", "late"))
+
+  for (ex in c("exp_1", "exp_2")) {
+    tot <- dens[dens$experiment == ex & dens$component == "total", ]
+    fst <- dens[dens$experiment == ex & dens$component == "fast", ]
+    lat <- dens[dens$experiment == ex & dens$component == "late", ]
+    expect_equal(sum(tot$obs_density * 0.05), 1.0)
+    expect_true(all(is.na(fst$obs_density) & is.na(lat$obs_density)))
+    expect_equal(fst$pred_median + lat$pred_median, tot$pred_median)
+  }
+
+  skip_if_not_installed("ggplot2")
+  p <- plot_ppc_rt_density(dens, time_base = "cue", group_vars = "experiment")
+  expect_identical(p$labels$x, "RT from cue onset (s)")
+})

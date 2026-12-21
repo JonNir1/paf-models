@@ -22,3 +22,15 @@ A script may declare a top-level `MODEL_DATA_ARGS <- list(...)` of extra `load_d
 - Names must be formals of `load_data()`. The data location, RT cutoffs and target-repeat rule belong to the project config, so declaring `data_dir`, `min_cue_rt`, `max_rt` or `allow_target_repeats` is an error.
 - Every runner loads a model's data through `load_model_data(<script>)`: `fit_cloud.R` (`--model-script`), `fit_recovery_cloud.R` and `fit_ppc_cloud.R` (script found by the fit's model name), and `R/eval/ppc.R` (per model, one load per distinct subset).
 - A recovery refit model (`--fit-model-script`) must declare the same `MODEL_DATA_ARGS` as the generating model.
+
+## Fast/Late Mixture-LBA models
+
+A mixture model models the full cue-locked saccade distribution (`CUE_LOCKED_WINDOW` = `[0.08, 1.15]` s from cue onset) as a trial-level mixture with probability `pi` of a cue-locked fast race (`t = 0`) and `1 - pi` of a search-locked late race (`t = CUE_SEARCH_SOA` = `0.15` s):
+
+- Declare `MODEL_DATA_ARGS <- list(time_base = "cue")` so `load_model_data()` keeps `[0.08, 1.15]` s trials and stores positive cue-locked latencies in `data$rt`.
+- Delegate `build_model(data, n_chains)` to `build_mixture_lba_model()` (`R/fit/helpers/build_model.R`, backed by `make_mixture_lba()` in `R/fit/helpers/mixture_lba.R`):
+  - Supply `v_fast_formula`, `sv_fast_formula`, `B_fast_formula`, `v_late_formula`, `sv_late_formula`, `B_late_formula`, and optional `pi_formula` (default `pi ~ 1`; must be trial-level and cannot reference `lR` or `*AtLoc` closures).
+  - `MIXTURE_CONSTANTS = c(sv_fast = log(1), sv_late = log(1))` anchors both races' drift scales. Intercept priors default to the `fit_config.R` baselines (`T0_MU = log(0.065)`, `T0_SD = 0.2` on both `t0_fast` and `t0_late`, and probit `PI_MU = 0`, `PI_SD = 1` inducing `Uniform(0, 1)` on `pi`).
+  - Pass `share = c("t0", "A")` (subset of `c("t0", "A", "B")`) to tie parameters across the two races (using `t0_formula`, `A_formula`, `B_formula` for shared parameters).
+  - `hierarchy` defaults to `"blocked"` (separate random-effect covariance blocks for fast race, late race, and `pi`/shared parameters); pass `hierarchy = "standard"` for a single dense covariance matrix.
+- Simulated datasets from `make_data()` carry a `mixture_component` factor (`"fast"` or `"late"`), `R/eval/ppc.R` outputs `ppc_rt_density.{csv,rds,png}` with fast/late component overlays, and `posterior_mixture_prob(fit)` (`R/eval/helpers/mixture.R`) computes per-trial posterior fast responsibilities $P(\text{fast} \mid \text{rt}, R, \alpha)$.

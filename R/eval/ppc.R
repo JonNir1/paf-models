@@ -95,6 +95,8 @@ dist_rows     <- list()
 choice_rows   <- list()
 qpf_rows      <- list()
 qpf_resp_rows <- list()
+density_rows  <- list()
+model_tbs     <- character(0)
 
 for (mn in MODEL_NAMES) {
   rds_path <- .latest_ppc(mn)
@@ -107,6 +109,8 @@ for (mn in MODEL_NAMES) {
   ppc_list <- readRDS(rds_path)
   message(sprintf("    %d draws loaded", length(ppc_list)))
   obs_data <- .observed_data(mn)
+  tb_mn    <- attr(obs_data, "time_base")
+  model_tbs[[mn]] <- if (is.null(tb_mn)) "search" else tb_mn
 
   dist_rows[[mn]]     <- .try_metric(mn, "dist_stats",
                                      compute_dist_stats(ppc_list, obs_data, mn))
@@ -117,6 +121,10 @@ for (mn in MODEL_NAMES) {
   qpf_resp_rows[[mn]] <- .try_metric(mn, "qpf_by_response",
                                      compute_qpf_table(ppc_list, obs_data, mn, by_response = TRUE,
                                                       group_vars = PPC_GROUP_VARS))
+  density_groups      <- intersect("experiment", names(obs_data))
+  density_rows[[mn]]  <- .try_metric(mn, "rt_density",
+                                     compute_rt_density_table(ppc_list, obs_data, mn,
+                                                              group_vars = density_groups))
   rm(ppc_list)   # free memory before next model
 }
 
@@ -135,6 +143,7 @@ dist_rows     <- Filter(Negate(is.null), dist_rows)
 choice_rows   <- Filter(Negate(is.null), choice_rows)
 qpf_rows      <- Filter(Negate(is.null), qpf_rows)
 qpf_resp_rows <- Filter(Negate(is.null), qpf_resp_rows)
+density_rows  <- Filter(Negate(is.null), density_rows)
 
 if (length(dist_rows) == 0L) stop("No PPC results computed -- check that .rds files exist in PPC_MODELS_DIR.")
 
@@ -143,10 +152,11 @@ if (length(dist_rows) == 0L) stop("No PPC results computed -- check that .rds fi
 #  Bind and save tables
 # =============================================================================
 
-dist_df    <- do.call(rbind, dist_rows)
-choice_df  <- do.call(rbind, choice_rows)
-qpf_df     <- do.call(rbind, qpf_rows)
+dist_df     <- do.call(rbind, dist_rows)
+choice_df   <- do.call(rbind, choice_rows)
+qpf_df      <- do.call(rbind, qpf_rows)
 qpf_resp_df <- if (length(qpf_resp_rows) > 0L) do.call(rbind, qpf_resp_rows) else NULL
+density_df  <- if (length(density_rows) > 0L) do.call(rbind, density_rows) else NULL
 
 write.csv(dist_df,   file.path(PPC_EVAL_DIR, "ppc_dist_stats.csv"),        row.names = FALSE)
 write.csv(choice_df, file.path(PPC_EVAL_DIR, "ppc_choice_proportions.csv"), row.names = FALSE)
@@ -159,6 +169,10 @@ saveRDS(qpf_df,    file.path(PPC_EVAL_DIR, "ppc_qpf.rds"))
 if (!is.null(qpf_resp_df)) {
   write.csv(qpf_resp_df, file.path(PPC_EVAL_DIR, "ppc_qpf_by_response.csv"), row.names = FALSE)
   saveRDS(qpf_resp_df,   file.path(PPC_EVAL_DIR, "ppc_qpf_by_response.rds"))
+}
+if (!is.null(density_df)) {
+  write.csv(density_df, file.path(PPC_EVAL_DIR, "ppc_rt_density.csv"), row.names = FALSE)
+  saveRDS(density_df,   file.path(PPC_EVAL_DIR, "ppc_rt_density.rds"))
 }
 
 message("Saved PPC tables to ", PPC_EVAL_DIR)
@@ -194,7 +208,7 @@ if (has_rows(choice_df)) {
 # C. Marginal QPF
 if (has_rows(qpf_df)) {
   for (x in x_vars)
-    save_ggplot_png(plot_ppc_qpf(qpf_df, x_var = x),
+    save_ggplot_png(plot_ppc_qpf(qpf_df, x_var = x, time_base = model_tbs),
                     file.path(PPC_EVAL_DIR, sprintf("ppc_qpf_%s.png", .tag(x))),
                     width = 12, height = 10)
 }
@@ -202,7 +216,7 @@ if (has_rows(qpf_df)) {
 # D. QPF by response type
 if (has_rows(qpf_resp_df)) {
   for (x in x_vars)
-    save_ggplot_png(plot_ppc_qpf_by_response(qpf_resp_df, x_var = x),
+    save_ggplot_png(plot_ppc_qpf_by_response(qpf_resp_df, x_var = x, time_base = model_tbs),
                     file.path(PPC_EVAL_DIR, sprintf("ppc_qpf_resp_%s.png", .tag(x))),
                     width = 14, height = 10)
 }
@@ -210,9 +224,18 @@ if (has_rows(qpf_resp_df)) {
 # E. Defective CDFs (requires both qpf_resp_df and choice_df)
 if (has_rows(qpf_resp_df) && has_rows(choice_df)) {
   for (x in x_vars)
-    save_ggplot_png(plot_ppc_cdf(qpf_resp_df, choice_df, x_facet = x, group_vars = PPC_GROUP_VARS),
+    save_ggplot_png(plot_ppc_cdf(qpf_resp_df, choice_df, x_facet = x, group_vars = PPC_GROUP_VARS,
+                                 time_base = model_tbs),
                     file.path(PPC_EVAL_DIR, sprintf("ppc_cdf_%s.png", .tag(x))),
                     width = 14, height = 8)
+}
+
+# F. Bimodal RT density overlay (+ fast/late mixture decomposition when available)
+if (has_rows(density_df)) {
+  dens_groups <- intersect("experiment", names(density_df))
+  save_ggplot_png(plot_ppc_rt_density(density_df, time_base = model_tbs, group_vars = dens_groups),
+                  file.path(PPC_EVAL_DIR, "ppc_rt_density.png"),
+                  width = 12, height = 7)
 }
 
 message("===== ppc.R complete; outputs in ", PPC_EVAL_DIR, " =====")
