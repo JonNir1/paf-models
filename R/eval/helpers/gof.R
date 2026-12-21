@@ -51,6 +51,9 @@ source_root("R/helpers/emc2_api.R")       # emc_get_pars, emc_compare
 #' @return Numeric vector of length `length(attr(dadm, "expand"))`: one
 #'         per-trial log-likelihood, clamped to `min_ll` from below.
 log_lik_per_trial <- function(pars, dadm, model_obj, min_ll = log(1e-10)) {
+  if (is.list(model_obj) && is.function(model_obj$trial_log_likelihood)) {
+    return(model_obj$trial_log_likelihood(pars = pars, dadm = dadm, min_ll = min_ll))
+  }
   if (any(names(dadm) == "RACE")) {
     pars[as.numeric(dadm$lR) > as.numeric(as.character(dadm$RACE)), ] <- NA
   }

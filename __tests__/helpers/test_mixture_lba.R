@@ -270,3 +270,112 @@ test_that("build_mixture_lba_model: enforces trial-level pi_formula and cue cloc
     "in `share`"
   )
 })
+
+
+test_that("extract_group_params and sync_cue_rt: reconstruct block-diagonal Sigma and preserve cue-locked RTs without double-adding SOA", {
+  source_root("R/fit/helpers/recovery.R")
+
+  # 4 parameters in 3 blocks: {p1, p2}, {p3}, {p4} -> only p2.p1 correlation exists in EMC2 output
+  pars <- c("v_fast", "B_fast", "v_late", "pi")
+  as_chains <- function(m, nms) {
+    colnames(m) <- nms
+    list(m[1:2, , drop = FALSE], m[3:4, , drop = FALSE])
+  }
+  mu_m  <- matrix(c(1, 2, 3, 0), nrow = 4, ncol = 4, byrow = TRUE)
+  var_m <- matrix(c(1, 4, 9, 1), nrow = 4, ncol = 4, byrow = TRUE)
+  cor_m <- matrix(c(0.5, 0.5, 0.5, 0.5), nrow = 4, ncol = 1)
+
+  local_mocks(emc_get_pars = function(model, selection, ...) {
+    switch(selection,
+           mu          = as_chains(mu_m, pars),
+           sigma2      = as_chains(var_m, pars),
+           correlation = as_chains(cor_m, "B_fast.v_fast"))
+  })
+  blocked_fit <- list(list(par_group = c(1L, 1L, 2L, 3L)))
+  gp <- extract_group_params(blocked_fit)
+
+  expected_S <- diag(c(1, 4, 9, 1))
+  expected_S[2, 1] <- expected_S[1, 2] <- 0.5 * sqrt(1) * sqrt(4)
+  dimnames(expected_S) <- list(pars, pars)
+  expect_equal(gp$Sigma, expected_S)
+
+  # Missing a within-block correlation still fails loudly
+  bad_fit <- list(list(par_group = c(1L, 1L, 2L, 2L)))
+  expect_error(extract_group_params(bad_fit), "missing within-block pairs: pi.v_late")
+
+  # sync_cue_rt: cue-locked models set cue_rt == rt (no +0.15 double shift); search-locked adds +0.15
+  sim_cue <- structure(data.frame(subjects = c("s1", "s2"), rt = c(0.11, 0.38), cue_rt = c(9, 9)),
+                       time_base = "cue")
+  synced_cue <- sync_cue_rt(sim_cue)
+  expect_identical(synced_cue$cue_rt, synced_cue$rt)
+  expect_identical(attr(synced_cue, "time_base"), "cue")
+
+  cut_cue <- truncate_to_window(synced_cue, CUE_LOCKED_WINDOW)
+  expect_identical(attr(cut_cue$data, "time_base"), "cue")
+})
+
+
+test_that("log_lik_per_trial delegates to mixture $trial_log_likelihood and posterior_mixture_prob separates pre-search fast from late trials", {
+  source_root("R/eval/helpers/gof.R")
+  source_root("R/eval/helpers/mixture.R")
+  local_mocks(emc_dLBA = .mock_dLBA, emc_pLBA = .mock_pLBA)
+
+  mix_fn    <- make_mixture_lba(soa = 0.15)
+  model_obj <- mix_fn()
+
+  # Subject s1: trial 1 pre-search (0.11 s, loc 1 = cued), trial 2 late target (0.42 s, loc 3 = target)
+  dadm <- .mk_mix_dadm(rts = c(0.11, 0.42), winners = c(1L, 3L), expand = c(1L, 2L))
+  dadm$subjects   <- factor(rep("s1", nrow(dadm)))
+  dadm$experiment <- factor(rep("exp_2", nrow(dadm)))
+
+  make_pars_mat <- function(p_vec, dadm_in, m_obj) {
+    raw <- cbind(
+      v_fast  = rep(c(p_vec[["vf_cue"]], 0.2, 0.2, 0.2), 2),
+      sv_fast = 1.0,
+      B_fast  = 0.5,
+      A_fast  = 0.1,
+      t0_fast = 0.06,
+      v_late  = rep(c(0.2, 0.2, p_vec[["vl_tar"]], 0.2), 2),
+      sv_late = 1.0,
+      B_late  = 1.2,
+      A_late  = 0.2,
+      t0_late = 0.07,
+      pi      = rep(pnorm(p_vec[["pi"]]), nrow(dadm_in))
+    )
+    m_obj$Ttransform(raw, dadm_in)
+  }
+
+  p0   <- c(vf_cue = 4.0, vl_tar = 4.5, pi = qnorm(0.20))
+  pmat <- make_pars_mat(p0, dadm, model_obj)
+  expect_equal(log_lik_per_trial(pmat, dadm, model_obj),
+               model_obj$trial_log_likelihood(pmat, dadm))
+
+  # Mock 2 chains x 3 draws for posterior_mixture_prob()
+  draw_mat <- function(vals) {
+    m <- matrix(vals, ncol = 1L, dimnames = list(NULL, "s1"))
+    list(m[1:3, , drop = FALSE], m[4:6, , drop = FALSE])
+  }
+  local_mocks(
+    .emc2_pars_matrix_fn = function() make_pars_mat,
+    emc_get_pars = function(model, selection, ...) {
+      list(
+        vf_cue = draw_mat(rep(4.0, 6)),
+        vl_tar = draw_mat(rep(4.5, 6)),
+        pi     = draw_mat(qnorm(c(0.18, 0.20, 0.22, 0.19, 0.21, 0.20)))
+      )
+    }
+  )
+
+  fitted_mock <- list(
+    list(model = mix_fn, data = list(s1 = dadm)),
+    list(model = mix_fn, data = list(s1 = dadm))
+  )
+  resp <- posterior_mixture_prob(fitted_mock, max_samples = 6L)
+  expect_identical(nrow(resp), 2L)
+  expect_equal(resp$p_fast_mean[1], 1.0)     # pre-search trial: L_late == 0 -> P(fast) == 1
+  expect_lt(resp$p_fast_mean[2], 0.10)       # late target-landing trial: dominated by late race
+  expect_true(all(resp$p_fast_lo90 <= resp$p_fast_median & resp$p_fast_median <= resp$p_fast_hi90))
+
+  non_mix <- list(list(model = function() list(type = "RACE"), data = list(s1 = dadm)))
+  expect_error(posterior_mixture_prob(non_mix), "requires a fitted mixture LBA model")
+})

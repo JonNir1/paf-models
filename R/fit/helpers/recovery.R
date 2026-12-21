@@ -55,7 +55,11 @@ extract_group_params <- function(model) {
                               flatten = TRUE, return_mcmc = TRUE)
 
   var_mat <- do.call(rbind, lapply(var_samples, as.matrix))  # (n_samples x n_pars)
-  cor_mat <- do.call(rbind, lapply(cor_samples, as.matrix))  # (n_samples x n_pairs)
+  cor_raw <- if (is.null(cor_samples) || length(cor_samples) == 0L) {
+    NULL
+  } else {
+    do.call(rbind, lapply(cor_samples, as.matrix))
+  }
 
   par_names <- names(mu_hat)
   if (!setequal(colnames(var_mat), par_names))
@@ -66,13 +70,39 @@ extract_group_params <- function(model) {
   SD_mat  <- sqrt(var_mat)                                    # (n_samples x n_pars)
   # EMC2's flatten=TRUE returns the LOWER triangle in column-major order
   # (column names follow the pattern "rowParam.colParam", e.g. "v_PrevTar.v" = (2,1)).
-  # We must use lower-triangle indices so that the SD pairs match the correlation columns.
-  lt      <- which(lower.tri(diag(n_pars)), arr.ind = TRUE)   # lower-triangle indices
-
+  # Under blocked covariance (`par_group`), EMC2 drops constant-zero off-block pairs.
+  lt         <- which(lower.tri(diag(n_pars)), arr.ind = TRUE)
   pair_names <- paste(par_names[lt[, 1]], par_names[lt[, 2]], sep = ".")
-  if (!setequal(colnames(cor_mat), pair_names))
-    stop("correlation column names do not match the lower-triangle pairs of the mu parameters.")
-  cor_mat <- cor_mat[, pair_names, drop = FALSE]
+  par_group  <- if (is.list(model) && length(model) > 0L && is.list(model[[1L]])) {
+    model[[1L]]$par_group
+  } else {
+    NULL
+  }
+
+  if (!is.null(par_group) && length(unique(par_group)) > 1L) {
+    if (length(par_group) != n_pars) {
+      stop("model[[1]]$par_group length does not match mu parameter count.")
+    }
+    have_cols <- if (is.null(cor_raw)) character(0) else colnames(cor_raw)
+    unknown   <- setdiff(have_cols, pair_names)
+    if (length(unknown) > 0L) {
+      stop("correlation column names contain unexpected pairs: ", paste(unknown, collapse = ", "))
+    }
+    within_pairs <- pair_names[par_group[lt[, 1]] == par_group[lt[, 2]]]
+    missing_in   <- setdiff(within_pairs, have_cols)
+    if (length(missing_in) > 0L) {
+      stop("correlation matrix is missing within-block pairs: ", paste(missing_in, collapse = ", "))
+    }
+    cor_mat <- matrix(0, nrow = nrow(var_mat), ncol = length(pair_names),
+                      dimnames = list(NULL, pair_names))
+    if (length(have_cols) > 0L) {
+      cor_mat[, have_cols] <- cor_raw[, have_cols, drop = FALSE]
+    }
+  } else {
+    if (is.null(cor_raw) || !setequal(colnames(cor_raw), pair_names))
+      stop("correlation column names do not match the lower-triangle pairs of the mu parameters.")
+    cor_mat <- cor_raw[, pair_names, drop = FALSE]
+  }
 
   # Per-sample covariance for each lower-triangle pair (vectorised, no R loop)
   cov_flat  <- cor_mat * SD_mat[, lt[, 1], drop = FALSE] *
@@ -178,17 +208,40 @@ sample_posterior_alphas <- function(model, n_draws, seed = NULL) {
 
 
 # -------------------------
-#' Re-derive the cue-locked latency of simulated data from its race time.
+#' Resolve explicit time_base metadata from a design object and/or template data.
+#'
+#' Returns `"cue"`, `"search"`, or `NULL` when neither carries explicit metadata.
+.explicit_time_base <- function(design_obj = NULL, data = NULL) {
+  if (is.list(design_obj) && is.function(design_obj$model)) {
+    m_tb <- tryCatch(design_obj$model()$time_base, error = function(e) NULL)
+    if (!is.null(m_tb)) return(m_tb)
+  }
+  attr(data, "time_base")
+}
+
+
+#' Re-derive the cue-locked latency of simulated data from its active clock.
 #'
 #' `emc_make_data()` keeps every template column and replaces only `rt` and `R`,
 #' so the observed `cue_rt` would otherwise sit next to a simulated `rt`.
-#' Data without a `cue_rt` column pass through unchanged.
+#' For search-locked models (`time_base = "search"`), `cue_rt = rt + CUE_SEARCH_SOA`;
+#' for cue-locked mixture models (`time_base = "cue"`), `rt` is already cue-locked
+#' so `cue_rt = rt`.
 #'
-#' @param sim_data Simulated data frame (or FALSE, passed through).
-#' @return `sim_data` with `cue_rt = rt + CUE_SEARCH_SOA` when it has `cue_rt`.
-sync_cue_rt <- function(sim_data) {
-  if (is.data.frame(sim_data) && "cue_rt" %in% names(sim_data))
-    sim_data$cue_rt <- sim_data$rt + CUE_SEARCH_SOA
+#' @param sim_data  Simulated data frame (or FALSE, passed through).
+#' @param time_base Optional `"search"` or `"cue"`; NULL infers from `attr(sim_data, "time_base")`
+#'                  and falls back to `"search"`.
+#' @return `sim_data` with `cue_rt` synchronised when `cue_rt` is present.
+sync_cue_rt <- function(sim_data, time_base = NULL) {
+  if (!is.data.frame(sim_data)) return(sim_data)
+  explicit_tb <- if (!is.null(time_base)) time_base else attr(sim_data, "time_base")
+  tb <- if (is.null(explicit_tb)) "search" else match.arg(explicit_tb, c("search", "cue"))
+  if ("cue_rt" %in% names(sim_data)) {
+    sim_data$cue_rt <- if (tb == "cue") sim_data$rt else sim_data$rt + CUE_SEARCH_SOA
+  }
+  if (!is.null(explicit_tb)) {
+    attr(sim_data, "time_base") <- tb
+  }
   sim_data
 }
 
@@ -208,11 +261,14 @@ truncate_to_window <- function(sim_data, rt_window) {
   .validate_rt_window(rt_window)
   if (is.null(rt_window)) return(list(data = sim_data, dropped = NULL))
 
+  tb   <- attr(sim_data, "time_base")
   keep <- !(sim_data$rt < rt_window[1] | sim_data$rt > rt_window[2]) | is.na(sim_data$rt)
   subj <- as.character(sim_data$subjects)
   n    <- table(subj)
   nd   <- table(factor(subj[!keep], levels = names(n)))
-  list(data = sim_data[keep, , drop = FALSE],
+  kept_df <- sim_data[keep, , drop = FALSE]
+  if (!is.null(tb)) attr(kept_df, "time_base") <- tb
+  list(data = kept_df,
        dropped = data.frame(subjects = names(n), n = as.integer(n), n_dropped = as.integer(nd),
                             frac_dropped = as.integer(nd) / as.integer(n), stringsAsFactors = FALSE))
 }
@@ -327,7 +383,8 @@ simulate_recovery_data <- function(model, group_params, template_data, seed, rt_
     )
   }
 
-  truncated <- truncate_to_window(sync_cue_rt(sim_data), rt_window)
+  tb <- .explicit_time_base(design_obj, template_data)
+  truncated <- truncate_to_window(sync_cue_rt(sim_data, time_base = tb), rt_window)
   out <- list(data = truncated$data, subject_pars = subject_pars)
   if (!is.null(truncated$dropped)) out$dropped <- truncated$dropped
   out

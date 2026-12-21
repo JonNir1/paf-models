@@ -124,7 +124,8 @@ run_ppc_simulation <- function(extended_model, template_data,
     if (isFALSE(sim_i)) {
       n_failed <- n_failed + 1L   # slot i stays NULL: draw i always sits at index i
     } else {
-      truncated <- truncate_to_window(sync_cue_rt(sim_i), rt_window)
+      tb <- .explicit_time_base(design_obj, template_data)
+      truncated <- truncate_to_window(sync_cue_rt(sim_i, time_base = tb), rt_window)
       sim_list[[i]] <- truncated$data
       dropped <- sum_dropped(dropped, truncated$dropped)
     }
