@@ -140,6 +140,7 @@ test_that("a prior-sensitivity scale gives each script a distinct MODEL_NAME, hi
 # or overwrite a main fit; probes must also stay out of the default eval set.
 test_that("t0 probes: pt_null with only the data change and t0 prior midpoint differing, own names, hidden from eval", {
   probes <- list(probe_pt_null_cut   = list(args = list(min_rt = 0.12),    lower_edge = 0.12),
+                 probe_pt_null_cut10 = list(args = list(min_rt = 0.10),    lower_edge = 0.10),
                  probe_pt_null_shift = list(args = list(rt_shift = 0.05), lower_edge = 0.13))
   base <- captured_build(file.path(ROOT, "R", "fit", "pt_null.R"))
   for (nm in names(probes)) {
