@@ -275,6 +275,7 @@ build_mixture_lba_model <- function(data,
                                     share           = character(0),
                                     hierarchy       = c("blocked", "standard"),
                                     par_groups      = NULL,
+                                    contrasts       = NULL,
                                     soa             = CUE_SEARCH_SOA,
                                     extra_mu        = c(),
                                     extra_sd        = c(),
@@ -366,14 +367,31 @@ build_mixture_lba_model <- function(data,
     pi_formula
   ))
 
+  # Ordered factors in `data` (cue_size, search_difficulty) otherwise trigger
+  # contr.poly in design_model()/make_data() while minimal_design() uses
+  # contr.treatment; default ordered columns to contr.treatment so names match.
+  ord_cols <- names(data)[vapply(data, is.ordered, logical(1))]
+  eff_contrasts <- contrasts
+  if (length(ord_cols) > 0L) {
+    ord_defaults <- stats::setNames(rep(list(stats::contr.treatment), length(ord_cols)), ord_cols)
+    if (is.null(eff_contrasts)) {
+      eff_contrasts <- ord_defaults
+    } else {
+      add_ord <- setdiff(names(ord_defaults), names(eff_contrasts))
+      eff_contrasts[add_ord] <- ord_defaults[add_ord]
+    }
+  }
+
   mix_model <- make_mixture_lba(share = share, soa = soa)
-  mix_design <- emc_design(
+  design_args <- list(
     data      = data,
     model     = mix_model,
     constants = MIXTURE_CONSTANTS,
     functions = functions,
     formula   = formulas
   )
+  if (!is.null(eff_contrasts)) design_args$contrasts <- eff_contrasts
+  mix_design <- do.call(emc_design, design_args)
 
   defaults  <- .mixture_default_priors(share)
   master_mu <- defaults$mu; master_mu[names(extra_mu)] <- extra_mu
