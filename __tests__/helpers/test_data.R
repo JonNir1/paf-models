@@ -322,3 +322,39 @@ test_that("every runner loads model data through load_model_data(), never load_d
     expect_false(any(grepl("\\bload_data\\(", code)), info = path)
   }
 })
+
+test_that("time_base = 'cue': keeps [0.08, 1.15] s cue-locked RTs in rt, stamps time_base, and works via load_model_data()", {
+  with_times <- function(e, ms) {
+    e$fixation_offset_fix1   <- ms
+    e$fixation_location_fix2 <- c(1, 2, 4, 3, 2)
+    e
+  }
+  dir <- write_raw_data(
+    exp1 = with_times(raw_experiment(1), c(79, 80, 120, 230, 1150)),
+    exp2 = with_times(raw_experiment(2), c(80, 149, 230, 1150, 1151))
+  )
+
+  cue_df <- load_quiet(dir, max_rt = RT_MAX_SEARCH, time_base = "cue")
+  expect_identical(attr(cue_df, "time_base"), "cue")
+  expect_equal(cue_df$cue_rt, c(0.08, 0.12, 0.23, 1.15, 0.08, 0.149, 0.23, 1.15))
+  expect_identical(cue_df$rt, cue_df$cue_rt)
+  expect_equal(range(cue_df$rt), CUE_LOCKED_WINDOW)
+
+  # Round-tripping a cue-locked tibble back to search-locked restores rt = cue_rt - SOA and >= 0.23 s default
+  back_search <- suppressMessages(filter_data(cue_df, time_base = "search"))
+  expect_identical(attr(back_search, "time_base"), "search")
+  expect_equal(back_search$cue_rt, rep(c(0.23, 1.15), 2))
+  expect_equal(back_search$rt, rep(c(0.08, 1.0), 2))
+
+  # load_model_data() forwards MODEL_DATA_ARGS$time_base = "cue" with EARLY_SACCADE_MIN_CUE
+  script <- withr::local_tempfile(fileext = ".R")
+  writeLines("MODEL_DATA_ARGS <- list(time_base = 'cue')", script)
+  local_mocks(DATA_DIR = dir)
+  via_model <- suppressMessages(load_model_data(script))
+  expect_identical(attr(via_model, "time_base"), "cue")
+  expect_equal(via_model$rt, cue_df$cue_rt)
+
+  bad_script <- withr::local_tempfile(fileext = ".R")
+  writeLines("MODEL_DATA_ARGS <- list(time_base = 'invalid')", bad_script)
+  expect_error(model_data_args(bad_script), "time_base must be 'search' or 'cue'")
+})

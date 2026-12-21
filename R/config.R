@@ -29,12 +29,14 @@ CUE_SEARCH_SOA <- 0.15   # cue-to-search-display onset asynchrony, s (exp1, exp2
 
 
 # --- Data Filtering ---
-LATE_SACCADE_MIN_CUE <- 0.23   # cue-locked: first saccades at or after this are "late" (SOA + 80 ms)
-RT_MAX_SEARCH        <- 1.0    # search-locked: upper bound of the kept race RTs
-ALLOW_TARGET_REPEAT  <- TRUE
+EARLY_SACCADE_MIN_CUE <- 0.08  # cue-locked: physiological minimum saccade latency (Toledano et al., 2024)
+LATE_SACCADE_MIN_CUE  <- 0.23  # cue-locked: first saccades at or after this are "late" (SOA + 80 ms)
+RT_MAX_SEARCH         <- 1.0   # search-locked: upper bound of the kept race RTs
+ALLOW_TARGET_REPEAT   <- TRUE
 
-# The kept race-time window c(min, max), search-locked, inclusive.
+# The kept race-time windows c(min, max), inclusive, on each clock.
 SEARCH_LOCKED_WINDOW <- c(round(LATE_SACCADE_MIN_CUE - CUE_SEARCH_SOA, 3), RT_MAX_SEARCH)
+CUE_LOCKED_WINDOW    <- c(EARLY_SACCADE_MIN_CUE, round(CUE_SEARCH_SOA + RT_MAX_SEARCH, 3))
 
 
 # --- Convergence thresholds (asymmetric; mu tighter than alpha) ---
