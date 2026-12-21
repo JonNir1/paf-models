@@ -17,6 +17,12 @@ source_root("R/config.R")
 # REMOVING or CHANGING this will silently make the model non-identifiable.
 CONSTANTS <- c(sv = log(1))
 
+# --- Identifiability anchors & default mixing-weight prior for Mixture LBA ---
+# Each race in the two-component mixture needs its own drift-SD scale anchor.
+# `pi` uses EMC2's "pnorm" (probit) transform: Normal(0, 1) -> Uniform(0, 1).
+MIXTURE_CONSTANTS <- c(sv_fast = log(1), sv_late = log(1))
+PI_MU <- 0;  PI_SD <- 1
+
 # --- Intercept priors (log scale for B, A, t0) ---
 # Only the parameters every model samples live here. Effect priors (slopes,
 # interactions, sv terms) belong to the model script and are passed to

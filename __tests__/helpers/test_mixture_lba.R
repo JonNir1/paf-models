@@ -6,7 +6,7 @@ library(testthat)
 
 ROOT <- Sys.getenv("PAF_REPO_ROOT", unset = getwd())
 source(file.path(ROOT, "R", "utils.R"))
-source_root("R/fit/helpers/mixture_lba.R")
+source_root("R/fit/helpers/build_model.R")
 source(file.path(ROOT, "__tests__", "fixtures", "common.R"))
 
 
@@ -180,4 +180,93 @@ test_that("make_mixture_lba()$rfun: mixes fast (t = 0) and late (t = soa + rLBA)
   expect_true(all(abs(sim$rt[!fast_mask] - 0.37) < 1e-12 & as.character(sim$R[!fast_mask]) == "4"))
   expect_gt(mean(fast_mask), 0.15)
   expect_lt(mean(fast_mask), 0.35)
+})
+
+
+test_that("build_mixture_lba_model: enforces trial-level pi_formula and cue clock, seeds priors + MIXTURE_CONSTANTS, and partitions blocked par_groups", {
+  sampled <- c("v_fast", "v_fast_CueAtLocLARGE", "B_fast", "A", "t0",
+               "v_late", "v_late_TargetAtLocTRUE", "B_late", "pi", "pi_cue_sizeLARGE")
+  design_rec <- call_recorder(function(...) "mix_design")
+  prior_rec  <- call_recorder(function(...) "mix_prior")
+  emc_rec    <- call_recorder(function(...) "mix_emc")
+  local_mocks(
+    emc_design       = design_rec$fn,
+    emc_sampled_pars = function(d) setNames(rep(0, length(sampled)), sampled),
+    emc_prior        = prior_rec$fn,
+    emc_make_emc     = emc_rec$fn
+  )
+
+  cue_data <- structure(data.frame(rt = c(0.10, 0.35)), time_base = "cue")
+  eff_mu   <- c(v_fast_CueAtLocLARGE = 0.8, v_late_TargetAtLocTRUE = 1.4, pi_cue_sizeLARGE = 0.2)
+  eff_sd   <- c(v_fast_CueAtLocLARGE = 1.0, v_late_TargetAtLocTRUE = 1.0, pi_cue_sizeLARGE = 0.5)
+
+  out <- build_mixture_lba_model(
+    data            = cue_data,
+    v_fast_formula  = v_fast ~ CueAtLoc,
+    sv_fast_formula = sv_fast ~ 1,
+    B_fast_formula  = B_fast ~ 1,
+    v_late_formula  = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1,
+    B_late_formula  = B_late ~ 1,
+    pi_formula      = pi ~ cue_size,
+    share           = c("t0", "A"),
+    extra_mu        = eff_mu,
+    extra_sd        = eff_sd,
+    n_chains        = 3L
+  )
+  expect_identical(out, "mix_emc")
+
+  d_args <- design_rec$calls()[[1L]]
+  expect_identical(d_args$constants, MIXTURE_CONSTANTS)
+  expect_identical(d_args$model()$share, c("t0", "A"))
+
+  p_args <- prior_rec$calls()[[1L]]
+  expect_equal(p_args$mu_mean[["pi"]], PI_MU)
+  expect_equal(p_args$mu_sd[["pi"]],   PI_SD)
+  expect_equal(p_args$mu_mean[["t0"]], T0_MU)
+  expect_equal(p_args$mu_mean[["v_late_TargetAtLocTRUE"]], 1.4)
+
+  # Default hierarchy = "blocked": fast (1), shared/pi (2), late (3) in order of first appearance
+  e_args <- emc_rec$calls()[[1L]]
+  expect_identical(e_args$par_groups, c(1L, 1L, 1L, 2L, 2L, 3L, 3L, 3L, 2L, 2L))
+
+  # hierarchy = "standard" omits par_groups
+  build_mixture_lba_model(
+    data = cue_data, v_fast_formula = v_fast ~ CueAtLoc, sv_fast_formula = sv_fast ~ 1,
+    B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1,
+    pi_formula = pi ~ cue_size, share = c("t0", "A"), hierarchy = "standard",
+    extra_mu = eff_mu, extra_sd = eff_sd
+  )
+  expect_null(emc_rec$calls()[[2L]]$par_groups)
+
+  # Guardrails: accumulator-level pi_formula, search-locked data, negative rt, mismatched share args
+  for (bad_pi in list(pi ~ CueAtLoc, pi ~ lR, pi ~ PrevTargetAtLoc + cue_size)) {
+    expect_error(
+      build_mixture_lba_model(
+        data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+        B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+        sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1, pi_formula = bad_pi
+      ),
+      "trial-level"
+    )
+  }
+  search_data <- structure(data.frame(rt = c(0.10, 0.35)), time_base = "search")
+  expect_error(
+    build_mixture_lba_model(
+      data = search_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1
+    ),
+    "time_base = 'search'"
+  )
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1,
+      share = "t0", t0_fast_formula = t0_fast ~ 1
+    ),
+    "in `share`"
+  )
 })

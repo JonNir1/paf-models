@@ -15,6 +15,7 @@ source(file.path(Sys.getenv("PAF_REPO_ROOT", getwd()), "R", "utils.R"))
 source_root("R/fit/fit_config.R")        # transitively: utils.R -> config.R
 source_root("R/helpers/data.R")          # transitively: utils.R -> logging.R
 source_root("R/helpers/emc2_api.R")      # emc_* wrappers
+source_root("R/fit/helpers/mixture_lba.R")
 
 
 # All EMC2 factor closures from R/helpers/data.R (default `functions` of build_lba_model()).
@@ -100,4 +101,301 @@ build_lba_model <- function(data,
 
   # --- Model object ---
   emc_make_emc(data, design = LBA_design, prior = LBA_prior, n_chains = n_chains)
+}
+
+
+# -------------------------
+# Mixture-LBA Builder Helpers
+# -------------------------
+
+.check_formula_lhs <- function(f, expected_lhs) {
+  if (!inherits(f, "formula") || length(f) != 3L || !identical(deparse(f[[2L]]), expected_lhs)) {
+    stop(sprintf(
+      "build_mixture_lba_model: expected a two-sided formula with LHS '%s' (e.g. %s ~ ...).",
+      expected_lhs, expected_lhs
+    ), call. = FALSE)
+  }
+  invisible(f)
+}
+
+
+#' Validate that `pi_formula` is strictly trial-level (independent of accumulator `lR`).
+.validate_pi_formula <- function(pi_formula, functions) {
+  .check_formula_lhs(pi_formula, "pi")
+  rhs_vars <- all.vars(pi_formula[[3L]])
+  if (length(rhs_vars) == 0L) return(invisible(pi_formula))
+
+  acc_closures <- character(0)
+  if (length(functions) > 0L && !is.null(names(functions))) {
+    uses_lR <- vapply(functions, function(fn) {
+      is.function(fn) && grepl("\\blR\\b", paste(deparse(body(fn)), collapse = " "))
+    }, logical(1))
+    acc_closures <- names(functions)[uses_lR]
+  }
+  known_at_loc <- grep("AtLoc$", unique(c(names(LBA_FUNCTIONS), names(functions))), value = TRUE)
+  forbidden    <- unique(c("lR", known_at_loc, acc_closures))
+
+  bad <- intersect(rhs_vars, forbidden)
+  if (length(bad) > 0L) {
+    stop(sprintf(
+      paste0("build_mixture_lba_model: `pi_formula` must be trial-level and cannot ",
+             "depend on accumulator-level terms (%s). Use trial-level factors such as `cue_size`."),
+      paste(bad, collapse = ", ")
+    ), call. = FALSE)
+  }
+  invisible(pi_formula)
+}
+
+
+#' Default intercept prior tables (`mu` and `sd`) for a Mixture-LBA design.
+.mixture_default_priors <- function(share) {
+  mu <- c(v_fast = V_BASELINE_MU, v_late = V_BASELINE_MU, pi = PI_MU)
+  sd <- c(v_fast = V_BASELINE_SD, v_late = V_BASELINE_SD, pi = PI_SD)
+
+  if ("B" %in% share) {
+    mu[["B"]] <- B_BASELINE_MU; sd[["B"]] <- B_BASELINE_SD
+  } else {
+    mu[c("B_fast", "B_late")] <- B_BASELINE_MU
+    sd[c("B_fast", "B_late")] <- B_BASELINE_SD
+  }
+  if ("A" %in% share) {
+    mu[["A"]] <- A_MU; sd[["A"]] <- A_SD
+  } else {
+    mu[c("A_fast", "A_late")] <- A_MU
+    sd[c("A_fast", "A_late")] <- A_SD
+  }
+  if ("t0" %in% share) {
+    mu[["t0"]] <- T0_MU; sd[["t0"]] <- T0_SD
+  } else {
+    mu[c("t0_fast", "t0_late")] <- T0_MU
+    sd[c("t0_fast", "t0_late")] <- T0_SD
+  }
+  list(mu = mu, sd = sd)
+}
+
+
+#' Partition sampled mixture parameter names into integer block IDs for `make_emc(par_groups = ...)`.
+#'
+#' Always returns an integer vector (avoiding EMC2::make_emc()'s list-conversion bug
+#' when every parameter is covered by the list).
+.resolve_mixture_par_groups <- function(sp_names, hierarchy, par_groups) {
+  if (hierarchy == "standard") {
+    if (!is.null(par_groups)) {
+      stop("build_mixture_lba_model: `par_groups` can only be supplied when `hierarchy = 'blocked'`.",
+           call. = FALSE)
+    }
+    return(NULL)
+  }
+
+  if (is.null(par_groups)) {
+    bucket <- ifelse(
+      grepl("^(v|sv|B|A|t0)_fast($|_)", sp_names), "fast",
+      ifelse(grepl("^(v|sv|B|A|t0)_late($|_)", sp_names), "late", "shared")
+    )
+    return(as.integer(match(bucket, unique(bucket))))
+  }
+
+  if (is.list(par_groups)) {
+    out <- rep(NA_integer_, length(sp_names))
+    for (i in seq_along(par_groups)) {
+      unknown <- setdiff(par_groups[[i]], sp_names)
+      if (length(unknown) > 0L) {
+        stop(sprintf("build_mixture_lba_model: unknown parameter(s) in par_groups[[%d]]: %s",
+                     i, paste(unknown, collapse = ", ")), call. = FALSE)
+      }
+      if (any(!is.na(out[sp_names %in% par_groups[[i]]]))) {
+        stop("build_mixture_lba_model: duplicate parameter assignment across `par_groups`.",
+             call. = FALSE)
+      }
+      out[sp_names %in% par_groups[[i]]] <- i
+    }
+    n_rem <- sum(is.na(out))
+    if (n_rem > 0L) {
+      out[is.na(out)] <- length(par_groups) + seq_len(n_rem)
+    }
+    return(as.integer(match(out, unique(out))))
+  }
+
+  if (!is.numeric(par_groups) || length(par_groups) != length(sp_names) || anyNA(par_groups)) {
+    stop(sprintf(
+      "build_mixture_lba_model: `par_groups` must be NULL, a list of parameter-name vectors, or an integer vector of length %d.",
+      length(sp_names)
+    ), call. = FALSE)
+  }
+  as.integer(match(par_groups, unique(par_groups)))
+}
+
+
+#' Factory for Fast/Late Mixture-LBA models in EMC2.
+#'
+#' Coexists alongside `build_lba_model()`. Builds a two-component mixture of
+#' 4-location LBA races (`make_mixture_lba()`) on cue-locked data
+#' (`time_base = "cue"`), anchoring both `sv_fast = log(1)` and `sv_late = log(1)`.
+#'
+#' @param data             Data frame loaded with `time_base = "cue"`.
+#' @param v_fast_formula   Required formula for fast-race drift (`v_fast ~ ...`).
+#' @param sv_fast_formula  Required formula for fast-race drift SD (`sv_fast ~ ...`).
+#' @param v_late_formula   Required formula for late-race drift (`v_late ~ ...`).
+#' @param sv_late_formula  Required formula for late-race drift SD (`sv_late ~ ...`).
+#' @param B_fast_formula   Formula for fast threshold (`B_fast ~ ...`), required unless `"B" %in% share`.
+#' @param B_late_formula   Formula for late threshold (`B_late ~ ...`), required unless `"B" %in% share`.
+#' @param B_formula        Formula for shared threshold (`B ~ ...`), required when `"B" %in% share`.
+#' @param A_fast_formula   Formula for fast start-point bound (default `A_fast ~ 1` unless `"A" %in% share`).
+#' @param A_late_formula   Formula for late start-point bound (default `A_late ~ 1` unless `"A" %in% share`).
+#' @param A_formula        Formula for shared start-point bound (default `A ~ 1` when `"A" %in% share`).
+#' @param t0_fast_formula  Formula for fast non-decision time (default `t0_fast ~ 1` unless `"t0" %in% share`).
+#' @param t0_late_formula  Formula for late non-decision time (default `t0_late ~ 1` unless `"t0" %in% share`).
+#' @param t0_formula       Formula for shared non-decision time (default `t0 ~ 1` when `"t0" %in% share`).
+#' @param pi_formula       Trial-level formula for fast-component mixing weight (default `pi ~ 1`).
+#' @param share            Character vector (subset of `c("t0", "A", "B")`) shared across races.
+#' @param hierarchy        Group covariance structure: `"blocked"` (default: fast, late, and pi/shared blocks)
+#'                         or `"standard"` (single dense covariance matrix).
+#' @param par_groups       Optional custom block assignment when `hierarchy = "blocked"`.
+#' @param soa              Cue-to-search onset asynchrony in seconds (default `CUE_SEARCH_SOA`).
+#' @param extra_mu         Named numeric vector of effect prior means (and intercept overrides).
+#' @param extra_sd         Named numeric vector of effect prior SDs, parallel to `extra_mu`.
+#' @param n_chains         Number of MCMC chains passed to `make_emc()`. Default 3.
+#' @param functions        Named list of factor closures passed to `design()` (default `LBA_FUNCTIONS`).
+#' @return An `emc` object ready for `fit_to_convergence()`.
+build_mixture_lba_model <- function(data,
+                                    v_fast_formula,
+                                    sv_fast_formula,
+                                    v_late_formula,
+                                    sv_late_formula,
+                                    B_fast_formula  = NULL,
+                                    B_late_formula  = NULL,
+                                    B_formula       = NULL,
+                                    A_fast_formula  = NULL,
+                                    A_late_formula  = NULL,
+                                    A_formula       = NULL,
+                                    t0_fast_formula = NULL,
+                                    t0_late_formula = NULL,
+                                    t0_formula      = NULL,
+                                    pi_formula      = pi ~ 1,
+                                    share           = character(0),
+                                    hierarchy       = c("blocked", "standard"),
+                                    par_groups      = NULL,
+                                    soa             = CUE_SEARCH_SOA,
+                                    extra_mu        = c(),
+                                    extra_sd        = c(),
+                                    n_chains        = 3,
+                                    functions       = LBA_FUNCTIONS) {
+  share     <- validate_mixture_share(share)
+  hierarchy <- match.arg(hierarchy)
+
+  if (identical(attr(data, "time_base"), "search")) {
+    stop(paste0(
+      "build_mixture_lba_model: `data` has time_base = 'search' (early saccades dropped ",
+      "and `rt` search-shifted). Declare `MODEL_DATA_ARGS <- list(time_base = 'cue')` ",
+      "or load data with `load_data(..., time_base = 'cue')`."
+    ), call. = FALSE)
+  }
+  if ("rt" %in% names(data) && any(data$rt <= 0, na.rm = TRUE)) {
+    stop("build_mixture_lba_model: `data$rt` contains non-positive values; mixture models require positive cue-locked RTs.",
+         call. = FALSE)
+  }
+
+  if (missing(v_fast_formula))  stop("build_mixture_lba_model: `v_fast_formula` is required.", call. = FALSE)
+  if (missing(sv_fast_formula)) stop("build_mixture_lba_model: `sv_fast_formula` is required.", call. = FALSE)
+  if (missing(v_late_formula))  stop("build_mixture_lba_model: `v_late_formula` is required.", call. = FALSE)
+  if (missing(sv_late_formula)) stop("build_mixture_lba_model: `sv_late_formula` is required.", call. = FALSE)
+
+  .check_formula_lhs(v_fast_formula,  "v_fast")
+  .check_formula_lhs(sv_fast_formula, "sv_fast")
+  .check_formula_lhs(v_late_formula,  "v_late")
+  .check_formula_lhs(sv_late_formula, "sv_late")
+  .validate_pi_formula(pi_formula, functions)
+
+  resolve_pair <- function(par_name, shared_f, fast_f, late_f, default_rhs = NULL) {
+    if (par_name %in% share) {
+      if (!is.null(fast_f) || !is.null(late_f)) {
+        stop(sprintf(
+          "build_mixture_lba_model: '%s' is in `share`; supply `%s_formula` instead of `%s_fast_formula` / `%s_late_formula`.",
+          par_name, par_name, par_name, par_name
+        ), call. = FALSE)
+      }
+      if (is.null(shared_f)) {
+        if (is.null(default_rhs)) {
+          stop(sprintf("build_mixture_lba_model: `%s_formula` is required when '%s' is in `share`.",
+                       par_name, par_name), call. = FALSE)
+        }
+        shared_f <- stats::as.formula(sprintf("%s ~ %s", par_name, default_rhs), env = globalenv())
+      }
+      .check_formula_lhs(shared_f, par_name)
+      return(list(shared = shared_f))
+    }
+
+    if (!is.null(shared_f)) {
+      stop(sprintf(
+        "build_mixture_lba_model: `%s_formula` was supplied, so '%s' must be listed in `share`.",
+        par_name, par_name
+      ), call. = FALSE)
+    }
+    if (is.null(fast_f)) {
+      if (is.null(default_rhs)) {
+        stop(sprintf("build_mixture_lba_model: `%s_fast_formula` is required.", par_name), call. = FALSE)
+      }
+      fast_f <- stats::as.formula(sprintf("%s_fast ~ %s", par_name, default_rhs), env = globalenv())
+    }
+    if (is.null(late_f)) {
+      if (is.null(default_rhs)) {
+        stop(sprintf("build_mixture_lba_model: `%s_late_formula` is required.", par_name), call. = FALSE)
+      }
+      late_f <- stats::as.formula(sprintf("%s_late ~ %s", par_name, default_rhs), env = globalenv())
+    }
+    .check_formula_lhs(fast_f, paste0(par_name, "_fast"))
+    .check_formula_lhs(late_f, paste0(par_name, "_late"))
+    list(fast = fast_f, late = late_f)
+  }
+
+  B_res  <- resolve_pair("B",  B_formula,  B_fast_formula,  B_late_formula,  default_rhs = NULL)
+  A_res  <- resolve_pair("A",  A_formula,  A_fast_formula,  A_late_formula,  default_rhs = "1")
+  t0_res <- resolve_pair("t0", t0_formula, t0_fast_formula, t0_late_formula, default_rhs = "1")
+
+  formulas <- Filter(Negate(is.null), list(
+    v_fast_formula,
+    sv_fast_formula,
+    if ("B" %in% share) B_res$shared else B_res$fast,
+    if ("A" %in% share) A_res$shared else A_res$fast,
+    if ("t0" %in% share) t0_res$shared else t0_res$fast,
+    v_late_formula,
+    sv_late_formula,
+    if (!("B" %in% share)) B_res$late else NULL,
+    if (!("A" %in% share)) A_res$late else NULL,
+    if (!("t0" %in% share)) t0_res$late else NULL,
+    pi_formula
+  ))
+
+  mix_model <- make_mixture_lba(share = share, soa = soa)
+  mix_design <- emc_design(
+    data      = data,
+    model     = mix_model,
+    constants = MIXTURE_CONSTANTS,
+    functions = functions,
+    formula   = formulas
+  )
+
+  defaults  <- .mixture_default_priors(share)
+  master_mu <- defaults$mu; master_mu[names(extra_mu)] <- extra_mu
+  master_sd <- defaults$sd; master_sd[names(extra_sd)] <- extra_sd
+
+  sp_names <- names(emc_sampled_pars(mix_design))
+  missing  <- setdiff(sp_names, intersect(names(master_mu), names(master_sd)))
+  if (length(missing) > 0L) {
+    stop(sprintf(
+      "No prior defined for sampled parameter(s): %s. Supply them via extra_mu/extra_sd.",
+      paste(missing, collapse = ", ")
+    ), call. = FALSE)
+  }
+  mu    <- master_mu[sp_names]
+  Sigma <- master_sd[sp_names]
+
+  pg_vec    <- .resolve_mixture_par_groups(sp_names, hierarchy = hierarchy, par_groups = par_groups)
+  mix_prior <- emc_prior(mix_design, type = "standard", mu_mean = mu, mu_sd = Sigma)
+
+  if (is.null(pg_vec)) {
+    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains)
+  } else {
+    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains, par_groups = pg_vec)
+  }
 }
