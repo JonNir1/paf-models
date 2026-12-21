@@ -139,11 +139,13 @@ test_that("a prior-sensitivity scale gives each script a distinct MODEL_NAME, hi
 # Reason: a probe whose declared data args, t0 prior and name drift apart would silently test the wrong thing
 # or overwrite a main fit; probes must also stay out of the default eval set.
 test_that("t0 probes: pt_null with only the data change and t0 prior midpoint differing, own names, hidden from eval", {
-  probes <- list(probe_pt_null_cut   = list(args = list(min_rt = 0.12),    lower_edge = 0.12),
-                 probe_pt_null_cut10 = list(args = list(min_rt = 0.10),    lower_edge = 0.10),
-                 probe_pt_null_shift = list(args = list(rt_shift = 0.05), lower_edge = 0.13))
-  base <- captured_build(file.path(ROOT, "R", "fit", "pt_null.R"))
+  probes <- list(probe_pt_null_cut   = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_null"),
+                 probe_pt_null_cut10 = list(args = list(min_rt = 0.10),    lower_edge = 0.10, base = "pt_null"),
+                 probe_pt_null_shift = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_null"),
+                 probe_pt_AB_cut     = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_AB"),
+                 probe_pt_AB_shift   = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_AB"))
   for (nm in names(probes)) {
+    base <- captured_build(file.path(ROOT, "R", "fit", paste0(probes[[nm]]$base, ".R")))
     script <- file.path(ROOT, "R", "fit", paste0(nm, ".R"))
     expect_identical(model_script_name(script), nm)
     expect_identical(model_data_args(script), c(list(difficulties = c("EASY", "DIFFICULT")), probes[[nm]]$args))
