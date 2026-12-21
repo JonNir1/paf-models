@@ -1,0 +1,183 @@
+#' =============================================================================
+#' Level-1 unit tests for the Fast/Late Mixture LBA framework (no EMC2 required).
+#' =============================================================================
+
+library(testthat)
+
+ROOT <- Sys.getenv("PAF_REPO_ROOT", unset = getwd())
+source(file.path(ROOT, "R", "utils.R"))
+source_root("R/fit/helpers/mixture_lba.R")
+source(file.path(ROOT, "__tests__", "fixtures", "common.R"))
+
+
+# Synthetic closed-form LBA stand-ins for L1 tests:
+# Density is positive only when rt > t0 and b >= A, scaling deterministically
+# with (v, b, rt - t0) so analytical trial mixture likelihoods are exact.
+.mock_dLBA <- function(rt, pars, posdrift = TRUE) {
+  dt <- rt - pars[, "t0"]
+  ok <- is.finite(dt) & dt > 0 & pars[, "b"] >= pars[, "A"]
+  out <- numeric(length(dt))
+  out[ok] <- pmax(0, 0.2 * pars[ok, "v"] * exp(-dt[ok] / pars[ok, "b"]))
+  out
+}
+
+.mock_pLBA <- function(rt, pars, posdrift = TRUE) {
+  dt <- rt - pars[, "t0"]
+  ok <- is.finite(dt) & dt > 0 & pars[, "b"] >= pars[, "A"]
+  out <- numeric(length(dt))
+  out[ok] <- pmin(0.95, 1 - exp(-0.3 * pars[ok, "v"] * dt[ok] / pars[ok, "b"]))
+  out
+}
+
+.mk_mix_dadm <- function(rts, winners, n_acc = 4L, expand = seq_along(rts)) {
+  n_tr <- length(rts)
+  lR   <- rep(seq_len(n_acc), n_tr)
+  w_rep <- rep(winners, each = n_acc)
+  df <- data.frame(
+    rt     = rep(rts, each = n_acc),
+    R      = factor(w_rep, levels = seq_len(n_acc)),
+    lR     = factor(lR, levels = seq_len(n_acc)),
+    winner = lR == w_rep
+  )
+  attr(df, "expand") <- expand
+  df
+}
+
+
+test_that("make_mixture_lba: trial_log_likelihood matches analytical mixture, zeroes late race pre-search, and honours expand", {
+  local_mocks(emc_dLBA = .mock_dLBA, emc_pLBA = .mock_pLBA)
+  m <- make_mixture_lba(soa = 0.15)()
+
+  expect_identical(m$type, "RACE")
+  expect_null(m$c_name)
+  expect_true(m$is_mixture)
+  expect_identical(m$time_base, "cue")
+
+  # Trial 1: pre-search (0.12 s -> dt_late = -0.03 <= t0_late, so L_late == 0).
+  # Trial 2: post-search (0.40 s -> both fast and late races have positive density).
+  dadm <- .mk_mix_dadm(rts = c(0.12, 0.40), winners = c(1L, 3L), expand = c(1L, 2L, 1L))
+  raw_pars <- cbind(
+    v_fast  = rep(c(3.0, 1.0, 1.0, 1.0), 2),
+    sv_fast = 1.0,
+    B_fast  = 0.8,
+    A_fast  = 0.4,
+    t0_fast = 0.06,
+    v_late  = rep(c(0.8, 0.8, 3.5, 0.8), 2),
+    sv_late = 1.0,
+    B_late  = 1.1,
+    A_late  = 0.5,
+    t0_late = 0.07,
+    pi      = rep(c(0.25, 0.30), each = 4)
+  )
+  pars <- m$Ttransform(raw_pars, dadm)
+
+  # Independent manual calculation for each trial
+  p_fast <- cbind(v = pars[, "v_fast"], sv = 1, b = 1.2, A = 0.4, t0 = 0.06)
+  p_late <- cbind(v = pars[, "v_late"], sv = 1, b = 1.6, A = 0.5, t0 = 0.07)
+
+  L_race <- function(idx, rt_val, pm) {
+    w_row <- idx[dadm$winner[idx]]
+    l_row <- idx[!dadm$winner[idx]]
+    .mock_dLBA(rt_val, pm[w_row, , drop = FALSE]) *
+      prod(1 - .mock_pLBA(rep(rt_val, length(l_row)), pm[l_row, , drop = FALSE]))
+  }
+
+  L1_fast <- L_race(1:4, 0.12, p_fast)
+  L1_late <- L_race(1:4, 0.12 - 0.15, p_late)
+  expect_equal(L1_late, 0)
+  expected_ll1 <- log(0.25 * L1_fast)
+
+  L2_fast <- L_race(5:8, 0.40, p_fast)
+  L2_late <- L_race(5:8, 0.40 - 0.15, p_late)
+  expect_gt(L2_late, 0)
+  expected_ll2 <- log(0.30 * L2_fast + 0.70 * L2_late)
+
+  got_trials <- m$trial_log_likelihood(pars, dadm)
+  expect_equal(got_trials, c(expected_ll1, expected_ll2, expected_ll1))
+  expect_equal(m$log_likelihood(pars, dadm, m), sum(got_trials))
+
+  # Posterior fast responsibility is identically 1 on pre-search trial 1
+  probs <- m$trial_fast_prob(pars, dadm)
+  expect_equal(probs[1], 1)
+  expect_equal(probs[2], (0.30 * L2_fast) / (0.30 * L2_fast + 0.70 * L2_late))
+
+  # Boundary pi = 0 and pi = 1 evaluate without NaN warnings; pi = 0 clamps pre-search trial 1 to min_ll
+  pars_zero <- pars; pars_zero[, "pi"] <- 0
+  min_ll <- log(1e-10)
+  expect_no_warning(ll_z <- m$trial_log_likelihood(pars_zero, dadm, min_ll = min_ll))
+  expect_equal(ll_z, c(min_ll, log(L2_late), min_ll))
+})
+
+
+test_that("make_mixture_lba(share): ties shared t0/A/B parameters across races and rejects non-shareable names", {
+  local_mocks(emc_dLBA = .mock_dLBA, emc_pLBA = .mock_pLBA)
+  m_shared <- make_mixture_lba(share = c("t0", "A"))()
+
+  expect_setequal(
+    names(m_shared$p_types),
+    c("v_fast", "sv_fast", "B_fast", "A", "t0", "v_late", "sv_late", "B_late", "pi")
+  )
+  expect_identical(names(m_shared$bound$exception), "A")
+
+  dadm <- .mk_mix_dadm(rts = 0.35, winners = 2L)
+  raw_shared <- cbind(
+    v_fast = 1.5, sv_fast = 1, B_fast = 0.7,
+    A = 0.3, t0 = 0.065,
+    v_late = 2.5, sv_late = 1, B_late = 1.2,
+    pi = rep(0.4, 4)
+  )
+  p_sh <- m_shared$Ttransform(raw_shared, dadm)
+  expect_equal(unname(p_sh[, "b_fast"]), rep(1.0, 4))
+  expect_equal(unname(p_sh[, "b_late"]), rep(1.5, 4))
+
+  # Must match the unshared factory when *_fast and *_late equal the shared values
+  m_sep <- make_mixture_lba()()
+  raw_sep <- cbind(
+    v_fast = 1.5, sv_fast = 1, B_fast = 0.7, A_fast = 0.3, t0_fast = 0.065,
+    v_late = 2.5, sv_late = 1, B_late = 1.2, A_late = 0.3, t0_late = 0.065,
+    pi = rep(0.4, 4)
+  )
+  expect_equal(
+    m_shared$trial_log_likelihood(p_sh, dadm),
+    m_sep$trial_log_likelihood(m_sep$Ttransform(raw_sep, dadm), dadm)
+  )
+
+  for (bad in list("v", "sv", "pi", "v_fast", c("t0", "t0"), NA_character_)) {
+    expect_error(make_mixture_lba(share = bad), "make_mixture_lba")
+  }
+})
+
+
+test_that("make_mixture_lba()$rfun: mixes fast (t = 0) and late (t = soa + rLBA) RTs and tags mixture_component", {
+  # Deterministic stand-in: fast draws always pick loc 2 at 0.11 s; late draws pick loc 4 at 0.22 s (+0.15 = 0.37 s).
+  local_mocks(emc_rLBA = function(lR, pars, posdrift = TRUE, ok = rep(TRUE, length(lR))) {
+    n_tr <- length(lR) / length(levels(lR))
+    is_fast_call <- all(abs(pars[, "v"] - 9) < 1e-9)
+    data.frame(
+      R  = factor(rep(if (is_fast_call) "2" else "4", n_tr), levels = levels(lR)),
+      rt = rep(if (is_fast_call) 0.11 else 0.22, n_tr)
+    )
+  })
+
+  m <- make_mixture_lba(soa = 0.15)()
+  n_trials <- 200L
+  data <- data.frame(lR = factor(rep(1:4, n_trials), levels = 1:4))
+  raw_pars <- cbind(
+    v_fast = 9, sv_fast = 1, B_fast = 0.8, A_fast = 0.2, t0_fast = 0.06,
+    v_late = 2, sv_late = 1, B_late = 1.0, A_late = 0.2, t0_late = 0.06,
+    pi     = rep(0.25, 4 * n_trials)
+  )
+  pars <- m$Ttransform(raw_pars, data)
+
+  set.seed(42L)
+  sim <- m$rfun(data, pars)
+  expect_identical(nrow(sim), n_trials)
+  expect_named(sim, c("R", "rt", "mixture_component"))
+  expect_identical(levels(sim$mixture_component), c("fast", "late"))
+
+  fast_mask <- sim$mixture_component == "fast"
+  expect_true(all(sim$rt[fast_mask] == 0.11 & as.character(sim$R[fast_mask]) == "2"))
+  expect_true(all(abs(sim$rt[!fast_mask] - 0.37) < 1e-12 & as.character(sim$R[!fast_mask]) == "4"))
+  expect_gt(mean(fast_mask), 0.15)
+  expect_lt(mean(fast_mask), 0.35)
+})

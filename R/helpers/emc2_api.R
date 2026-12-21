@@ -20,6 +20,9 @@ emc_sampled_pars        <- function(...) EMC2::sampled_pars(...)
 emc_compare             <- function(...) EMC2::compare(...)
 emc_recovery            <- function(...) EMC2::recovery(...)
 emc_bridge_sampling     <- function(...) EMC2::run_bridge_sampling(...)
+emc_dLBA                <- function(...) get("dLBA", envir = asNamespace("EMC2"))(...)
+emc_pLBA                <- function(...) get("pLBA", envir = asNamespace("EMC2"))(...)
+emc_rLBA                <- function(...) get("rLBA", envir = asNamespace("EMC2"))(...)
 emc_version             <- function() as.character(utils::packageVersion("EMC2"))
 
 
