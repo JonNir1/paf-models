@@ -138,12 +138,16 @@ test_that("a prior-sensitivity scale gives each script a distinct MODEL_NAME, hi
 
 # Reason: a probe whose declared data args, t0 prior and name drift apart would silently test the wrong thing
 # or overwrite a main fit; probes must also stay out of the default eval set.
-test_that("t0 probes: pt_null with only the data change and t0 prior midpoint differing, own names, hidden from eval", {
+test_that("t0 probes: the base pt model with only the data change and t0 prior midpoint differing, own names, hidden from eval", {
   probes <- list(probe_pt_null_cut   = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_null"),
                  probe_pt_null_cut10 = list(args = list(min_rt = 0.10),    lower_edge = 0.10, base = "pt_null"),
                  probe_pt_null_shift = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_null"),
                  probe_pt_AB_cut     = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_AB"),
-                 probe_pt_AB_shift   = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_AB"))
+                 probe_pt_AB_shift   = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_AB"),
+                 probe_pt_v_cut      = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_v"),
+                 probe_pt_v_shift    = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_v"),
+                 probe_pt_vAB_cut    = list(args = list(min_rt = 0.12),    lower_edge = 0.12, base = "pt_vAB"),
+                 probe_pt_vAB_shift  = list(args = list(rt_shift = 0.05), lower_edge = 0.13, base = "pt_vAB"))
   for (nm in names(probes)) {
     base <- captured_build(file.path(ROOT, "R", "fit", paste0(probes[[nm]]$base, ".R")))
     script <- file.path(ROOT, "R", "fit", paste0(nm, ".R"))
