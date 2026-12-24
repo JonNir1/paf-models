@@ -18,11 +18,12 @@ RNG_SEED <- 42
 
 # --- Time bases ---
 # The raw saccade latency (fixation_offset_fix1) is CUE-locked: t = 0 is cue
-# onset. The search display appears CUE_SEARCH_SOA later, and only then can the
-# LBA race start. So two clocks coexist and must never be mixed:
-#   cue_rt : cue-locked latency; used ONLY for the early/late saccade boundary.
-#   rt     : search-locked latency = cue_rt - CUE_SEARCH_SOA; the race clock used
-#            by the fit, simulation, PPC and recovery (t0 is measured on it).
+# onset. The search display appears CUE_SEARCH_SOA later, when the search-driven
+# LBA race starts. Two clocks are supported (selected via `time_base` in data.R):
+#   cue_rt : cue-locked latency (t = 0 at cue onset).
+#   rt     : active EMC2 clock; search-locked (`cue_rt - CUE_SEARCH_SOA`) under
+#            the single-race default (`time_base = "search"`), or cue-locked
+#            (`rt = cue_rt`) for Fast/Late Mixture-LBA models (`time_base = "cue"`).
 # Never name the cue-locked column `rt_*`: EMC2 reads `da$rt`, and `$` partial-
 # matches a unique `rt_*` column when `rt` is absent from its design data frame.
 CUE_SEARCH_SOA <- 0.15   # cue-to-search-display onset asynchrony, s (exp1, exp2)

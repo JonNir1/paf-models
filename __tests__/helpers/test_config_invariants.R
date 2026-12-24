@@ -22,6 +22,8 @@ source(file.path(ROOT, "__tests__", "fixtures", "test_model.R"))
 
 test_that("CONSTANTS pins exactly sv = log(1) = 0 (the LBA identifiability anchor)", {
   expect_identical(CONSTANTS, c(sv = 0))
+  expect_identical(MIXTURE_CONSTANTS, c(sv_fast = 0, sv_late = 0))
+  expect_equal(c(PI_MU, PI_SD), c(0, 1))
 })
 
 test_that("PRIOR_MU and PRIOR_SD cover the same parameters, with finite means and positive SDs", {
@@ -67,6 +69,8 @@ test_that("time bases: the race window is the cue-locked boundary shifted by the
   expect_gte(exp(T0_MU), EMC2_LBA_MIN_T0)               # and above EMC2's LBA floor on t0 (the floor itself is checked at L2)
   in_range <- diff(pnorm(log(c(EMC2_LBA_MIN_T0, SEARCH_LOCKED_WINDOW[1])), T0_MU, T0_SD))
   expect_gt(in_range, 0.5)                              # most of the t0 prior mass is feasible
+  expect_equal(CUE_LOCKED_WINDOW, c(EARLY_SACCADE_MIN_CUE, round(CUE_SEARCH_SOA + RT_MAX_SEARCH, 3)))
+  expect_lt(exp(T0_MU), CUE_LOCKED_WINDOW[1])           # t0_fast also lies below the fastest kept cue-locked RT
 })
 
 

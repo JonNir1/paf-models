@@ -50,11 +50,10 @@ PRIOR_MU <- c(v = V_BASELINE_MU, B = B_BASELINE_MU, A = A_MU, t0 = T0_MU)
 PRIOR_SD <- c(v = V_BASELINE_SD, B = B_BASELINE_SD, A = A_SD, t0 = T0_SD)
 
 # Window (c(min, max) in seconds, inclusive) that simulated RTs are truncated
-# to in the recovery and PPC simulations; NULL = untruncated. Simulated RTs are
-# search-locked (the race clock), so an analysis that truncates should set this
-# to SEARCH_LOCKED_WINDOW (never to the cue-locked cutoff). The likelihood is
-# unaffected (observed RTs are filtered by LATE_SACCADE_MIN_CUE on cue_rt and
-# RT_MAX_SEARCH on rt).
+# to in the recovery and PPC simulations; NULL = untruncated. Truncating
+# single-race (`time_base = "search"`) analyses set `SEARCH_LOCKED_WINDOW`;
+# truncating mixture (`time_base = "cue"`) analyses set `CUE_LOCKED_WINDOW`.
+# The likelihood is unaffected (observed RTs are filtered in load_model_data()).
 SIM_RT_WINDOW <- NULL
 
 

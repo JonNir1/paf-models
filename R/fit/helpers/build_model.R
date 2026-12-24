@@ -66,18 +66,21 @@ build_lba_model <- function(data,
                             n_chains  = 3,
                             functions = LBA_FUNCTIONS) {
 
+  formulas_lba <- list(
+    v_formula,
+    sv_formula,
+    B_formula,
+    A_formula,
+    t0 ~ 1
+  )
+  data <- .strip_sim_metadata_cols(data, formulas_lba)
+
   # --- Design ---
   LBA_design <- emc_design(
     data      = data,
     constants = CONSTANTS,
     functions = functions,
-    formula = list(
-      v_formula,
-      sv_formula,
-      B_formula,
-      A_formula,
-      t0 ~ 1
-    )
+    formula   = formulas_lba
   )
 
   # --- Priors: select from the master table for exactly the sampled params ---
@@ -119,21 +122,50 @@ build_lba_model <- function(data,
 }
 
 
+#' Strip simulation-only diagnostic columns (e.g. `mixture_component`) before `EMC2::design()`.
+#'
+#' Prevents recovery refits on simulated mixture datasets from polluting
+#' `design$Ffactors` (which would double `minimal_design` and block `dadm` reuse).
+.strip_sim_metadata_cols <- function(data, formulas) {
+  used_vars <- unique(unlist(lapply(formulas, all.vars)))
+  if ("mixture_component" %in% used_vars) {
+    stop("Model formulas cannot reference simulated diagnostic column 'mixture_component'.",
+         call. = FALSE)
+  }
+  if (is.data.frame(data) && "mixture_component" %in% names(data)) {
+    tb <- attr(data, "time_base")
+    data$mixture_component <- NULL
+    if (!is.null(tb)) attr(data, "time_base") <- tb
+  }
+  data
+}
+
+
 #' Validate that `pi_formula` is strictly trial-level (independent of accumulator `lR`).
+#'
+#' Closes the forbidden symbol set transitively over `LBA_FUNCTIONS` and `functions`
+#' so custom wrapper closures that delegate to `TargetAtLoc` / `StimulusAtLoc` / `lR`
+#' are also caught.
 .validate_pi_formula <- function(pi_formula, functions) {
   .check_formula_lhs(pi_formula, "pi")
   rhs_vars <- all.vars(pi_formula[[3L]])
   if (length(rhs_vars) == 0L) return(invisible(pi_formula))
 
-  acc_closures <- character(0)
-  if (length(functions) > 0L && !is.null(names(functions))) {
-    uses_lR <- vapply(functions, function(fn) {
-      is.function(fn) && grepl("\\blR\\b", paste(deparse(body(fn)), collapse = " "))
-    }, logical(1))
-    acc_closures <- names(functions)[uses_lR]
+  all_fns   <- c(LBA_FUNCTIONS, if (is.list(functions)) functions else list())
+  fn_names  <- if (is.null(names(all_fns))) character(0) else names(all_fns)[nzchar(names(all_fns))]
+  forbidden <- unique(c("lR", grep("AtLoc$", fn_names, value = TRUE)))
+
+  repeat {
+    added <- FALSE
+    for (nm in setdiff(fn_names, forbidden)) {
+      fn <- all_fns[[nm]]
+      if (is.function(fn) && any(forbidden %in% all.names(body(fn)))) {
+        forbidden <- c(forbidden, nm)
+        added     <- TRUE
+      }
+    }
+    if (!added) break
   }
-  known_at_loc <- grep("AtLoc$", unique(c(names(LBA_FUNCTIONS), names(functions))), value = TRUE)
-  forbidden    <- unique(c("lR", known_at_loc, acc_closures))
 
   bad <- intersect(rhs_vars, forbidden)
   if (length(bad) > 0L) {
@@ -251,7 +283,11 @@ build_lba_model <- function(data,
 #' @param hierarchy        Group covariance structure: `"blocked"` (default: fast, late, and pi/shared blocks)
 #'                         or `"standard"` (single dense covariance matrix).
 #' @param par_groups       Optional custom block assignment when `hierarchy = "blocked"`.
+#' @param contrasts        Optional named contrast list passed to `EMC2::design()`; ordered
+#'                         factors in `data` default to `stats::contr.treatment`.
 #' @param soa              Cue-to-search onset asynchrony in seconds (default `CUE_SEARCH_SOA`).
+#' @param rt_resolution    RT compression grid in seconds passed to `EMC2::make_emc()`
+#'                         (default `0.001` = 1 ms eye-tracker resolution, avoiding 16.7 ms flooring near `soa + t0`).
 #' @param extra_mu         Named numeric vector of effect prior means (and intercept overrides).
 #' @param extra_sd         Named numeric vector of effect prior SDs, parallel to `extra_mu`.
 #' @param n_chains         Number of MCMC chains passed to `make_emc()`. Default 3.
@@ -277,6 +313,7 @@ build_mixture_lba_model <- function(data,
                                     par_groups      = NULL,
                                     contrasts       = NULL,
                                     soa             = CUE_SEARCH_SOA,
+                                    rt_resolution   = 0.001,
                                     extra_mu        = c(),
                                     extra_sd        = c(),
                                     n_chains        = 3,
@@ -284,15 +321,20 @@ build_mixture_lba_model <- function(data,
   share     <- validate_mixture_share(share)
   hierarchy <- match.arg(hierarchy)
 
-  if (identical(attr(data, "time_base"), "search")) {
+  if (!identical(attr(data, "time_base"), "cue")) {
     stop(paste0(
-      "build_mixture_lba_model: `data` has time_base = 'search' (early saccades dropped ",
-      "and `rt` search-shifted). Declare `MODEL_DATA_ARGS <- list(time_base = 'cue')` ",
-      "or load data with `load_data(..., time_base = 'cue')`."
+      "build_mixture_lba_model: `data` must carry `attr(data, 'time_base') == 'cue'` ",
+      "(got ", if (is.null(attr(data, "time_base"))) "NULL" else sprintf("'%s'", attr(data, "time_base")),
+      "). Declare `MODEL_DATA_ARGS <- list(time_base = 'cue')` or load data with `time_base = 'cue'`."
     ), call. = FALSE)
   }
   if ("rt" %in% names(data) && any(data$rt <= 0, na.rm = TRUE)) {
     stop("build_mixture_lba_model: `data$rt` contains non-positive values; mixture models require positive cue-locked RTs.",
+         call. = FALSE)
+  }
+  if (all(c("rt", "cue_rt") %in% names(data)) &&
+      any(abs(data$rt - data$cue_rt) > 1e-6, na.rm = TRUE)) {
+    stop("build_mixture_lba_model: `data$rt` differs from `data$cue_rt`; mixture models require cue-locked `rt == cue_rt`.",
          call. = FALSE)
   }
 
@@ -366,6 +408,7 @@ build_mixture_lba_model <- function(data,
     if (!("t0" %in% share)) t0_res$late else NULL,
     pi_formula
   ))
+  data <- .strip_sim_metadata_cols(data, formulas)
 
   # Ordered factors in `data` (cue_size, search_difficulty) otherwise trigger
   # contr.poly in design_model()/make_data() while minimal_design() uses
@@ -412,8 +455,10 @@ build_mixture_lba_model <- function(data,
   mix_prior <- emc_prior(mix_design, type = "standard", mu_mean = mu, mu_sd = Sigma)
 
   if (is.null(pg_vec)) {
-    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains)
+    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains,
+                 rt_resolution = rt_resolution)
   } else {
-    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains, par_groups = pg_vec)
+    emc_make_emc(data, design = mix_design, prior = mix_prior, n_chains = n_chains,
+                 par_groups = pg_vec, rt_resolution = rt_resolution)
   }
 }

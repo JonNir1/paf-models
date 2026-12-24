@@ -29,6 +29,14 @@ for (ex in unique(as.character(raw_fx$experiment))) {
   raw_fx$rt[idx]     <- raw_fx$cue_rt[idx] - CUE_SEARCH_SOA
 }
 mix_fixture_data <- suppressMessages(filter_data(raw_fx, max_rt = RT_MAX_SEARCH, time_base = "cue"))
+# Attach a synthetic `mixture_component` column (as present on simulated recovery data) to
+# verify `build_mixture_lba_model()` strips it before `EMC2::design()` builds `Ffactors`.
+mix_input_with_comp <- mix_fixture_data
+mix_input_with_comp$mixture_component <- factor(
+  rep(c("fast", "late"), length.out = nrow(mix_input_with_comp)),
+  levels = c("fast", "late")
+)
+attr(mix_input_with_comp, "time_base") <- "cue"
 
 MIX_EFFECT_MU <- c(
   v_fast_CueAtLocSMALL    = 0.3,
@@ -41,7 +49,7 @@ MIX_EFFECT_MU <- c(
 MIX_EFFECT_SD <- setNames(rep(0.5, length(MIX_EFFECT_MU)), names(MIX_EFFECT_MU))
 
 mix_emc <- build_mixture_lba_model(
-  data            = mix_fixture_data,
+  data            = mix_input_with_comp,
   v_fast_formula  = v_fast ~ CueAtLoc,
   sv_fast_formula = sv_fast ~ 1,
   B_fast_formula  = B_fast ~ 1,
@@ -67,6 +75,8 @@ test_that("real EMC2 3.5.0 builds, simulates, and evaluates likelihoods for a bl
   expect_equal(length(unique(mix_emc[[1L]]$par_group)), 3L)
 
   design_obj <- extract_design(mix_emc)
+  expect_false("mixture_component" %in% names(design_obj$Ffactors))
+  expect_false("mixture_component" %in% names(mix_emc[[1L]]$data[[1L]]))
   sp_names   <- names(emc_sampled_pars(design_obj))
   defaults   <- .mixture_default_priors("t0")$mu
   all_mu     <- c(defaults, MIX_EFFECT_MU)

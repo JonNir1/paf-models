@@ -295,9 +295,10 @@ test_that("load_model_data: project RT cutoffs and target-repeat rule always win
   rec <- call_recorder(function(...) "loaded")
   # Same formals as load_data(): model_data_args() validates declared names against them.
   local_mocks(load_data = function(data_dir = NULL, min_cue_rt = NULL, max_rt = NULL,
-                                   allow_target_repeats = NULL, difficulties = NULL)
+                                   allow_target_repeats = NULL, difficulties = NULL,
+                                   time_base = c("search", "cue"))
     rec$fn(min_cue_rt = min_cue_rt, max_rt = max_rt, allow_target_repeats = allow_target_repeats,
-           difficulties = difficulties))
+           difficulties = difficulties, time_base = match.arg(time_base)))
   script <- withr::local_tempfile(fileext = ".R")
   writeLines("MODEL_DATA_ARGS <- list(difficulties = c('EASY', 'DIFFICULT'))", script)
 
