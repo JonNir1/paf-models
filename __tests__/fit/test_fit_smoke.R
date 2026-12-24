@@ -207,6 +207,34 @@ test_that("smoke D: fit_to_convergence and eval helpers complete end-to-end on a
   resp <- posterior_mixture_prob(res2$model, max_samples = 10L)
   expect_equal(nrow(resp), nrow(mix_data))
   expect_true(all(resp$p_fast_mean[resp$rt < CUE_SEARCH_SOA] == 1))
+
+  # LOO / WAIC over extracted per-trial mixture log-likelihoods
+  source_root("R/eval/eval_config.R")
+  loo_dir <- file.path(SMOKE_DIR, "loo_mix")
+  local_mocks(LOO_DIR = loo_dir)
+  loo_tbl <- suppressWarnings(suppressMessages(
+    create_loo_table(list(mix_smoke = res2$model), max_samples = 10L)
+  ))
+  expect_true(is.finite(loo_tbl$elpd_loo))
+  expect_true(is.finite(loo_tbl$waic))
+
+  # Posterior predictive simulation + bimodal RT density decomposition on the fitted mixture model
+  source_root("R/fit/fit_ppc_cloud.R")
+  source_root("R/eval/helpers/ppc.R")
+  ppc_draws <- quietly(run_ppc_simulation(
+    res2$model,
+    mix_data,
+    ppc_name = "mix_smoke",
+    log_file = file.path(SMOKE_DIR, "smoke_mixture_ppc.log"),
+    out_dir  = SMOKE_DIR,
+    n_draws  = 3L,
+    sim_seed = 42L
+  ))
+  expect_length(ppc_draws, 3L)
+  expect_true("mixture_component" %in% names(ppc_draws[[1L]]))
+  expect_identical(ppc_draws[[1L]]$cue_rt, ppc_draws[[1L]]$rt)
+  dens_tbl <- compute_rt_density_table(ppc_draws, mix_data, "mix_smoke")
+  expect_setequal(unique(dens_tbl$component), c("total", "fast", "late"))
 })
 
 # The PPC pipeline (former smoke D) runs at L2 on the committed fitted fixture:

@@ -267,3 +267,48 @@ test_that("group_vars: the default reproduces the experiment x cue_size x search
   expect_identical(plot_ppc_choice(compute_choice_proportions(ppc, obs, "m", group_vars = gv),
                                    x_var = ppc_x_var(gv))$labels$x, "prev")
 })
+
+
+test_that("compute_rt_density_table and PPC plotters: single-race total-only density, ungrouped pooling, and cue-clock axis labels", {
+  set.seed(19L)
+  obs <- .mk_obs_mixed(n_subj = 2L, n_per_type = 6L)
+  ppc <- list(
+    transform(obs, rt = obs$rt + 0.01),
+    transform(obs, rt = obs$rt - 0.01)
+  )
+
+  # Single-race draws (no mixture_component) emit only "total"; group_vars = character(0) pools all trials
+  dens_pooled <- compute_rt_density_table(ppc, obs, "single_m", breaks = seq(0.10, 1.10, by = 0.10),
+                                          group_vars = character(0))
+  expect_identical(unique(dens_pooled$component), "total")
+  expect_false("experiment" %in% names(dens_pooled))
+  expect_equal(sum(dens_pooled$obs_density * 0.10), 1.0)
+  expect_equal(sum(dens_pooled$pred_median * 0.10), 1.0)
+
+  # Degenerate constant observed RT creates 1 non-empty bin; all-NA observed RTs return empty data.frame
+  const_obs <- obs; const_obs$rt <- 0.30
+  dens_const <- compute_rt_density_table(ppc, const_obs, "m", bin_width = 0.05, group_vars = character(0))
+  expect_equal(nrow(dens_const), 1L)
+  expect_equal(dens_const$obs_density * 0.05, 1.0)
+
+  na_obs <- obs; na_obs$rt <- NA_real_
+  expect_equal(nrow(compute_rt_density_table(ppc, na_obs, "m")), 0L)
+  for (bad_br in list(0.2, c(0.3, 0.3), c(0.4, 0.2), c(0.1, NA))) {
+    expect_error(compute_rt_density_table(ppc, obs, "m", breaks = bad_br), "strictly increasing")
+  }
+
+  skip_if_not_installed("ggplot2")
+  p_dens <- plot_ppc_rt_density(dens_pooled, time_base = "search", group_vars = character(0))
+  expect_identical(p_dens$labels$x, "RT from search onset (s)")
+  expect_false(grepl("dashed", p_dens$labels$subtitle))
+  expect_gt(nrow(ggplot2::ggplot_build(p_dens)$data[[1L]]), 0L)
+
+  qpf_df  <- compute_qpf_table(ppc, obs, "m")
+  qpfr_df <- compute_qpf_table(ppc, obs, "m", by_response = TRUE)
+  cp_df   <- compute_choice_proportions(ppc, obs, "m")
+
+  expect_identical(plot_ppc_qpf(qpf_df, time_base = "cue")$labels$y, "RT from cue onset (s)")
+  expect_identical(plot_ppc_qpf_by_response(qpfr_df, time_base = "cue")$labels$y, "RT from cue onset (s)")
+  expect_identical(plot_ppc_cdf(qpfr_df, cp_df, time_base = "cue")$labels$x, "RT from cue onset (s)")
+  expect_error(plot_ppc_qpf(qpf_df, time_base = c("search", "cue")), "different time_base clocks")
+})

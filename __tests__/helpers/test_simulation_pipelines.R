@@ -468,3 +468,56 @@ test_that("extract_group_params warns when the reconstructed Sigma is not positi
   local_mocks(emc_get_pars = group_samples(vars, cors))
   expect_warning(extract_group_params(NULL), "not positive-definite")
 })
+
+
+test_that("simulate_recovery_data and run_ppc_simulation: infer cue clock from mixture design and truncate to CUE_LOCKED_WINDOW", {
+  mix_design <- list(model = make_mixture_lba(soa = 0.15))
+  sim_raw <- data.frame(
+    subjects          = c("s1", "s1", "s2", "s2"),
+    rt                = c(0.06, 0.11, 0.38, 1.20),
+    cue_rt            = rep(9.0, 4),
+    mixture_component = factor(c("fast", "fast", "late", "late"), levels = c("fast", "late")),
+    stringsAsFactors  = FALSE
+  )
+  # Plain template without attr(, "time_base"): .explicit_time_base() must infer "cue" from mix_design$model()
+  plain_template <- data.frame(subjects = c("s1", "s2"))
+
+  local_mocks(
+    extract_design          = function(model) mix_design,
+    emc_make_random_effects = function(...) matrix(1, 2, 2),
+    emc_make_data           = function(...) sim_raw,
+    sample_posterior_alphas = function(model, n_draws, seed) lapply(seq_len(n_draws), function(i) matrix(i, 2, 2))
+  )
+
+  rec_out <- simulate_recovery_data(
+    NULL,
+    list(mu = c(a = 1, b = 2), Sigma = diag(2)),
+    plain_template,
+    seed      = 11L,
+    rt_window = CUE_LOCKED_WINDOW
+  )
+  expect_identical(attr(rec_out$data, "time_base"), "cue")
+  expect_equal(rec_out$data$rt, c(0.11, 0.38))
+  expect_identical(rec_out$data$cue_rt, rec_out$data$rt)   # no +0.15 double shift
+  expect_identical(as.character(rec_out$data$mixture_component), c("fast", "late"))
+  expect_identical(rec_out$dropped$n_dropped, c(1L, 1L))
+
+  dir <- withr::local_tempdir()
+  ppc_out <- quietly(run_ppc_simulation(
+    NULL,
+    plain_template,
+    ppc_name  = "mix_m",
+    log_file  = file.path(dir, "ppc.log"),
+    out_dir   = dir,
+    n_draws   = 2L,
+    rt_window = CUE_LOCKED_WINDOW
+  ))
+  expect_length(ppc_out, 2L)
+  expect_identical(attr(ppc_out, "rt_window"), CUE_LOCKED_WINDOW)
+  for (draw in ppc_out) {
+    expect_identical(attr(draw, "time_base"), "cue")
+    expect_equal(draw$rt, c(0.11, 0.38))
+    expect_identical(draw$cue_rt, draw$rt)
+    expect_identical(as.character(draw$mixture_component), c("fast", "late"))
+  }
+})

@@ -111,3 +111,153 @@ test_that("real EMC2 3.5.0 builds, simulates, and evaluates likelihoods for a bl
   expect_equal(length(per_tr), length(attr(dadm1, "expand")))
   expect_equal(sum(per_tr), lls[[1L]])
 })
+
+
+test_that("real EMC2 3.5.0: rebuilds Mixture-LBA on truncated simulated recovery data and builds full share = c('t0', 'A', 'B') with custom par_groups", {
+  design_obj <- extract_design(mix_emc)
+  sp_names   <- names(emc_sampled_pars(design_obj))
+  all_mu     <- c(.mixture_default_priors("t0")$mu, MIX_EFFECT_MU)
+  mu_vec     <- all_mu[sp_names]
+  Sigma_mat  <- diag(0.01, length(mu_vec))
+  dimnames(Sigma_mat) <- list(sp_names, sp_names)
+
+  # Simulate truncated recovery data (carries mixture_component) and rebuild via build_mixture_lba_model()
+  sim_trunc <- simulate_recovery_data(
+    mix_emc,
+    group_params  = list(mu = mu_vec, Sigma = Sigma_mat),
+    template_data = mix_fixture_data,
+    seed          = 2027L,
+    rt_window     = CUE_LOCKED_WINDOW
+  )
+  expect_true("mixture_component" %in% names(sim_trunc$data))
+  expect_true(all(sim_trunc$data$rt >= CUE_LOCKED_WINDOW[1] & sim_trunc$data$rt <= CUE_LOCKED_WINDOW[2]))
+
+  rebuilt <- build_mixture_lba_model(
+    data            = sim_trunc$data,
+    v_fast_formula  = v_fast ~ CueAtLoc,
+    sv_fast_formula = sv_fast ~ 1,
+    B_fast_formula  = B_fast ~ 1,
+    v_late_formula  = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1,
+    B_late_formula  = B_late ~ 1,
+    pi_formula      = pi ~ cue_size,
+    share           = "t0",
+    hierarchy       = "blocked",
+    extra_mu        = MIX_EFFECT_MU,
+    extra_sd        = MIX_EFFECT_SD,
+    n_chains        = 2L,
+    functions       = list(CueAtLoc = CueAtLoc, TargetAtLoc = TargetAtLoc)
+  )
+  expect_valid_emc(rebuilt, 2L)
+  expect_identical(names(emc_sampled_pars(extract_design(rebuilt))), sp_names)
+  expect_identical(rebuilt[[1L]]$par_group, mix_emc[[1L]]$par_group)
+  expect_false("mixture_component" %in% names(extract_design(rebuilt)$Ffactors))
+
+  calc_mgr <- get("calc_ll_manager", envir = asNamespace("EMC2"))
+  ll_reb   <- calc_mgr(rbind(mu_vec), dadm = rebuilt[[1L]]$data[[1L]], model = rebuilt[[1L]]$model)
+  expect_true(is.finite(ll_reb[[1L]]))
+
+  # Full share = c("t0", "A", "B") with ordered search_difficulty on B and custom list par_groups
+  sh_mu <- c(v_late_TargetAtLocTRUE = 1.4, B_search_difficultyMIXED = 0.1, B_search_difficultyDIFFICULT = 0.2)
+  sh_sd <- setNames(rep(0.5, length(sh_mu)), names(sh_mu))
+  full_shared <- build_mixture_lba_model(
+    data            = mix_fixture_data,
+    v_fast_formula  = v_fast ~ 1,
+    sv_fast_formula = sv_fast ~ 1,
+    v_late_formula  = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1,
+    B_formula       = B ~ search_difficulty,
+    pi_formula      = pi ~ 1,
+    share           = c("t0", "A", "B"),
+    par_groups      = list(c("v_fast"), c("v_late", "v_late_TargetAtLocTRUE"),
+                           c("B", "B_search_difficultyMIXED", "B_search_difficultyDIFFICULT", "A", "t0", "pi")),
+    extra_mu        = sh_mu,
+    extra_sd        = sh_sd,
+    n_chains        = 2L,
+    functions       = list(TargetAtLoc = TargetAtLoc)
+  )
+  expect_valid_emc(full_shared, 2L)
+  expect_equal(length(unique(full_shared[[1L]]$par_group)), 3L)
+  sp_sh <- names(emc_sampled_pars(extract_design(full_shared)))
+  mu_sh <- c(.mixture_default_priors(c("t0", "A", "B"))$mu, sh_mu)[sp_sh]
+  ll_sh <- calc_mgr(rbind(mu_sh), dadm = full_shared[[1L]]$data[[1L]], model = full_shared[[1L]]$model)
+  expect_true(is.finite(ll_sh[[1L]]))
+})
+
+
+test_that("R/eval/ppc.R driver: fails fast on mixed clocks before I/O and writes bimodal rt_density outputs for a cue-locked mixture model", {
+  script_dir   <- withr::local_tempdir()
+  ppc_rds_dir  <- withr::local_tempdir()
+  eval_out_bad <- file.path(withr::local_tempdir(), "should_not_exist")
+  eval_out_ok  <- withr::local_tempdir()
+
+  writeLines(c("MODEL_NAME <- 'm_search'"), file.path(script_dir, "m_search.R"))
+  writeLines(c("MODEL_NAME <- 'm_cue'", "MODEL_DATA_ARGS <- list(time_base = 'cue')"),
+             file.path(script_dir, "m_cue.R"))
+
+  # Mixed search + cue MODEL_NAMES fails fast before creating PPC_EVAL_DIR or reading .rds draws.
+  # Bindings placed on bad_env / ok_env shadow globalenv(), surviving source_root() calls inside ppc.R.
+  bad_env <- new.env(parent = globalenv())
+  bad_env$MODEL_NAMES       <- c("m_search", "m_cue")
+  bad_env$MODEL_SCRIPT_DIR  <- script_dir
+  bad_env$PPC_MODELS_DIR    <- ppc_rds_dir
+  bad_env$PPC_EVAL_DIR      <- eval_out_bad
+  bad_env$check_model_names <- function(...) invisible(TRUE)
+  expect_error(
+    suppressMessages(sys.source(file.path(ROOT, "R", "eval", "ppc.R"), envir = bad_env)),
+    "different time_base clocks"
+  )
+  expect_false(dir.exists(eval_out_bad))
+
+  # End-to-end cue-locked Mixture-LBA PPC driver run
+  design_obj <- extract_design(mix_emc)
+  sp_names   <- names(emc_sampled_pars(design_obj))
+  mu_vec     <- c(.mixture_default_priors("t0")$mu, MIX_EFFECT_MU)[sp_names]
+  Sigma_mat  <- diag(0.01, length(mu_vec))
+  dimnames(Sigma_mat) <- list(sp_names, sp_names)
+
+  draws <- lapply(1:4, function(k) {
+    simulate_recovery_data(
+      mix_emc,
+      group_params  = list(mu = mu_vec, Sigma = Sigma_mat),
+      template_data = mix_fixture_data,
+      seed          = 3100L + k
+    )$data
+  })
+  saveRDS(draws, file.path(ppc_rds_dir, "261223_m_cue_ppc.rds"))
+
+  ok_env <- new.env(parent = globalenv())
+  ok_env$MODEL_NAMES       <- "m_cue"
+  ok_env$MODEL_SCRIPT_DIR  <- script_dir
+  ok_env$PPC_MODELS_DIR    <- ppc_rds_dir
+  ok_env$PPC_EVAL_DIR      <- eval_out_ok
+  ok_env$check_model_names <- function(...) invisible(TRUE)
+  ok_env$load_model_data   <- function(script) mix_fixture_data
+
+  has_gg <- requireNamespace("ggplot2", quietly = TRUE)
+  if (!has_gg) {
+    noop <- function(...) NULL
+    ok_env$plot_ppc_dist_stats      <- noop
+    ok_env$plot_ppc_choice          <- noop
+    ok_env$plot_ppc_qpf             <- noop
+    ok_env$plot_ppc_qpf_by_response <- noop
+    ok_env$plot_ppc_cdf             <- noop
+    ok_env$plot_ppc_rt_density      <- noop
+    ok_env$save_ggplot_png          <- noop
+  }
+
+  suppressWarnings(suppressMessages(sys.source(file.path(ROOT, "R", "eval", "ppc.R"), envir = ok_env)))
+
+  expect_true(file.exists(file.path(eval_out_ok, "ppc_rt_density.csv")))
+  expect_true(file.exists(file.path(eval_out_ok, "ppc_rt_density.rds")))
+  dens_rds <- readRDS(file.path(eval_out_ok, "ppc_rt_density.rds"))
+  expect_setequal(unique(dens_rds$component), c("total", "fast", "late"))
+  for (ex in unique(dens_rds$experiment)) {
+    tot <- dens_rds[dens_rds$experiment == ex & dens_rds$component == "total", ]
+    expect_equal(sum(tot$obs_density * (tot$bin_hi - tot$bin_lo)), 1.0)
+  }
+  if (has_gg) {
+    expect_true(file.exists(file.path(eval_out_ok, "ppc_rt_density.png")))
+    expect_gt(file.info(file.path(eval_out_ok, "ppc_rt_density.png"))$size, 0)
+  }
+})
