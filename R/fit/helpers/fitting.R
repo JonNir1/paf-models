@@ -516,8 +516,11 @@ model_log_path <- function(name, models_dir = MODELS_FIT_DIR) {
 #' @return list(groups, worst_mu), or NULL when the check itself fails (the
 #'   summary must never turn a finished run into an error).
 run_summary_diagnostics <- function(model, convergence_criteria) {
+  pg <- if (is.list(model) && length(model) > 0L && is.list(model[[1L]])) model[[1L]]$par_group else NULL
+  has_corr <- is.null(pg) || any(duplicated(pg))
+  keys <- if (has_corr) c("mu", "alpha", "sigma2", "correlation") else c("mu", "alpha", "sigma2")
   cc <- list(num_samples = 1L)
-  for (key in c("mu", "alpha", "sigma2", "correlation")) {
+  for (key in keys) {
     spec <- convergence_criteria[[key]]
     cc[[key]] <- if (is.null(spec)) list(max_rhat = Inf, min_ess = 0) else spec
   }

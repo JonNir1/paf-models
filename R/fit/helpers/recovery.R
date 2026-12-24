@@ -49,10 +49,21 @@ extract_group_params <- function(model) {
   # We average per-sample Sigma matrices rather than averaging variances and
   # correlations separately and then combining. This guarantees positive-
   # definiteness because the mean of PD matrices is PD (convex combination).
+  par_group <- if (is.list(model) && length(model) > 0L && is.list(model[[1L]])) {
+    model[[1L]]$par_group
+  } else {
+    NULL
+  }
+  has_corr <- is.null(par_group) || any(duplicated(par_group))
+
   var_samples <- emc_get_pars(model, selection = "sigma2", stage = "sample",
                               return_mcmc = TRUE)
-  cor_samples <- emc_get_pars(model, selection = "correlation", stage = "sample",
-                              flatten = TRUE, return_mcmc = TRUE)
+  cor_samples <- if (has_corr) {
+    emc_get_pars(model, selection = "correlation", stage = "sample",
+                 flatten = TRUE, return_mcmc = TRUE)
+  } else {
+    NULL
+  }
 
   var_mat <- do.call(rbind, lapply(var_samples, as.matrix))  # (n_samples x n_pars)
   cor_raw <- if (is.null(cor_samples) || length(cor_samples) == 0L) {
@@ -73,13 +84,8 @@ extract_group_params <- function(model) {
   # Under blocked covariance (`par_group`), EMC2 drops constant-zero off-block pairs.
   lt         <- which(lower.tri(diag(n_pars)), arr.ind = TRUE)
   pair_names <- paste(par_names[lt[, 1]], par_names[lt[, 2]], sep = ".")
-  par_group  <- if (is.list(model) && length(model) > 0L && is.list(model[[1L]])) {
-    model[[1L]]$par_group
-  } else {
-    NULL
-  }
 
-  if (!is.null(par_group) && length(unique(par_group)) > 1L) {
+  if (!is.null(par_group) && (!has_corr || length(unique(par_group)) > 1L)) {
     if (length(par_group) != n_pars) {
       stop("model[[1]]$par_group length does not match mu parameter count.")
     }

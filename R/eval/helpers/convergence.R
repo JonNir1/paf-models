@@ -123,9 +123,12 @@ add_convergence_verdict <- function(conv_table,
 #' @return list(Rhat = <df>, ESS = <df>), one row per block.
 extract_convergence_tables <- function(model, verbose = FALSE) {
   selection_groups <- c("mu", "sigma2", "alpha", "correlation")
+  pg <- if (is.list(model) && length(model) > 0L && is.list(model[[1L]])) model[[1L]]$par_group else NULL
+  has_corr <- is.null(pg) || any(duplicated(pg))
+  check_groups <- if (has_corr) selection_groups else setdiff(selection_groups, "correlation")
   check_call <- function() {
     suppressWarnings(
-      emc_check(model, selection = selection_groups, plot_worst = FALSE, digits = 4)
+      emc_check(model, selection = check_groups, plot_worst = FALSE, digits = 4)
     )
   }
   if (verbose) {
@@ -135,12 +138,12 @@ extract_convergence_tables <- function(model, verbose = FALSE) {
   }
 
   rhat_table <- do.call(rbind, lapply(selection_groups, function(g) {
-    vals  <- check_block_values(chk, g, 1)   # row 1 = Rhat
+    vals  <- if (!has_corr && g == "correlation") numeric(0) else check_block_values(chk, g, 1)
     stats <- .calc_summary_stats(vals, "Rhat")
     cbind(group = g, stats)
   }))
   ess_table <- do.call(rbind, lapply(selection_groups, function(g) {
-    vals  <- check_block_values(chk, g, 2)   # row 2 = ESS
+    vals  <- if (!has_corr && g == "correlation") numeric(0) else check_block_values(chk, g, 2)
     stats <- .calc_summary_stats(vals, "ESS")
     cbind(group = g, stats)
   }))
@@ -156,28 +159,33 @@ extract_convergence_tables <- function(model, verbose = FALSE) {
   n    <- length(vals)
   fin  <- vals[is.finite(vals)]
   stat <- function(fn) if (length(fin) > 0L) fn(fin) else NA_real_
+  pct  <- function(cnt) if (n == 0L) NA_real_ else (cnt / n) * 100
 
   if (type == "Rhat") {
+    n_gt_11  <- sum(vals > 1.1, na.rm = TRUE)
+    n_gt_101 <- sum(vals > 1.01, na.rm = TRUE)
     data.frame(
       n_params         = n,
       max_rhat         = stat(max),
       mean_rhat        = stat(mean),
       n_nonfinite_rhat = sum(!is.finite(vals)),
-      n_rhat_gt_1.1    = sum(vals > 1.1, na.rm = TRUE),
-      p_rhat_gt_1.1    = (sum(vals > 1.1, na.rm = TRUE) / n) * 100,
-      n_rhat_gt_1.01   = sum(vals > 1.01, na.rm = TRUE),
-      p_rhat_gt_1.01   = (sum(vals > 1.01, na.rm = TRUE) / n) * 100
+      n_rhat_gt_1.1    = n_gt_11,
+      p_rhat_gt_1.1    = pct(n_gt_11),
+      n_rhat_gt_1.01   = n_gt_101,
+      p_rhat_gt_1.01   = pct(n_gt_101)
     )
   } else {
+    n_lt_500  <- sum(vals < 500, na.rm = TRUE)
+    n_lt_1000 <- sum(vals < 1000, na.rm = TRUE)
     data.frame(
       n_params        = n,
       min_ess         = stat(min),
       mean_ess        = stat(mean),
       n_nonfinite_ess = sum(!is.finite(vals)),
-      n_ess_lt_500    = sum(vals < 500, na.rm = TRUE),
-      p_ess_lt_500    = (sum(vals < 500, na.rm = TRUE) / n) * 100,
-      n_ess_lt_1000   = sum(vals < 1000, na.rm = TRUE),
-      p_ess_lt_1000   = (sum(vals < 1000, na.rm = TRUE) / n) * 100
+      n_ess_lt_500    = n_lt_500,
+      p_ess_lt_500    = pct(n_lt_500),
+      n_ess_lt_1000   = n_lt_1000,
+      p_ess_lt_1000   = pct(n_lt_1000)
     )
   }
 }

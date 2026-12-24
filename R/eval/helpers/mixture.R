@@ -106,6 +106,12 @@ posterior_mixture_prob <- function(fitted_model, max_samples = 2000L, cores = 1L
     out
   }, mc.cores = cores)
 
+  err_idx <- which(vapply(subj_dfs, inherits, logical(1), "try-error"))
+  if (length(err_idx) > 0L) {
+    stop(sprintf("posterior_mixture_prob worker failed for subject %s: %s",
+                 subj_names[err_idx[1L]], as.character(subj_dfs[[err_idx[1L]]])),
+         call. = FALSE)
+  }
   res <- do.call(rbind, subj_dfs)
   rownames(res) <- NULL
   res
