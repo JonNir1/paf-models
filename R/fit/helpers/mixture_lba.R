@@ -66,52 +66,54 @@ validate_mixture_share <- function(share) {
 
 #' Unclamped per-unique-trial log-likelihood of one race component (`-Inf` when zero density).
 .race_ll_unique <- function(rt_vec, pars_c, dadm, ok) {
-  if ("RACE" %in% names(dadm)) {
-    out_of_race <- as.numeric(dadm$lR) > as.numeric(as.character(dadm$RACE))
-    pars_c[out_of_race, ] <- NA_real_
-  }
-
   n_rows <- nrow(dadm)
   n_acc  <- length(levels(dadm$R))
   w      <- dadm$winner
   lds    <- rep(-Inf, n_rows)
 
-  ok_w <- w & ok & !rowSums(is.na(pars_c))
-  if (any(ok_w)) {
-    d_val <- emc_dLBA(rt = rt_vec[ok_w], pars = pars_c[ok_w, , drop = FALSE], posdrift = TRUE)
+  out_of_race <- if ("RACE" %in% names(dadm)) {
+    as.numeric(dadm$lR) > as.numeric(as.character(dadm$RACE))
+  } else {
+    logical(n_rows)
+  }
+  in_race  <- !out_of_race
+  bad_pars <- in_race & (rowSums(is.na(pars_c)) > 0L)
+
+  # Short-circuit rt <= t0 on winners: density is strictly 0 (`lds = -Inf`).
+  eval_w <- w & in_race & ok & !bad_pars & !is.na(rt_vec) & (rt_vec > pars_c[, "t0"])
+  if (any(eval_w)) {
+    d_val <- emc_dLBA(rt = rt_vec[eval_w], pars = pars_c[eval_w, , drop = FALSE], posdrift = TRUE)
+    idx_w <- which(eval_w)
     pos_d <- !is.na(d_val) & d_val > 0
-    if (any(pos_d)) {
-      idx_w <- which(ok_w)[pos_d]
-      lds[idx_w] <- log(d_val[pos_d])
-    }
-    if (any(is.na(d_val))) {
-      lds[which(ok_w)[is.na(d_val)]] <- NA_real_
-    }
+    if (any(pos_d)) lds[idx_w[pos_d]] <- log(d_val[pos_d])
+    na_d  <- is.na(d_val)
+    if (any(na_d))  lds[idx_w[na_d]]  <- NA_real_
   }
-  if (any(w & rowSums(is.na(pars_c)) > 0)) {
-    lds[w & rowSums(is.na(pars_c)) > 0] <- NA_real_
-  }
+  bad_w <- w & in_race & (!ok | bad_pars | is.na(rt_vec))
+  if (any(bad_w)) lds[bad_w] <- NA_real_
 
   if (n_acc > 1L) {
-    nw    <- !w
-    ok_l  <- nw & ok & !rowSums(is.na(pars_c))
-    if (any(ok_l)) {
-      p_val <- emc_pLBA(rt = rt_vec[ok_l], pars = pars_c[ok_l, , drop = FALSE], posdrift = TRUE)
-      surv  <- 1 - p_val
-      pos_s <- !is.na(surv) & surv > 0
-      if (any(pos_s)) {
-        idx_l <- which(ok_l)[pos_s]
-        lds[idx_l] <- log(surv[pos_s])
-      }
-      if (any(is.na(surv))) {
-        lds[which(ok_l)[is.na(surv)]] <- NA_real_
-      }
-    }
-    if (any(nw & rowSums(is.na(pars_c)) > 0)) {
-      lds[nw & rowSums(is.na(pars_c)) > 0] <- NA_real_
-    }
+    nw <- !w
+    # Out-of-race losers and sub-t0 active losers have survival probability 1 -> log(1) = 0.
+    lds[nw & out_of_race] <- 0
+    active_ok_l <- nw & in_race & ok & !bad_pars & !is.na(rt_vec)
+    lds[active_ok_l & (rt_vec <= pars_c[, "t0"])] <- 0
 
-    trial_ok <- ok[w] & apply(matrix(ok[nw], nrow = n_acc - 1L), 2L, all)
+    eval_l <- active_ok_l & (rt_vec > pars_c[, "t0"])
+    if (any(eval_l)) {
+      p_val <- emc_pLBA(rt = rt_vec[eval_l], pars = pars_c[eval_l, , drop = FALSE], posdrift = TRUE)
+      surv  <- 1 - p_val
+      idx_l <- which(eval_l)
+      pos_s <- !is.na(surv) & surv > 0
+      if (any(pos_s)) lds[idx_l[pos_s]] <- log(surv[pos_s])
+      na_s  <- is.na(surv)
+      if (any(na_s))  lds[idx_l[na_s]]  <- NA_real_
+    }
+    bad_l <- nw & in_race & (!ok | bad_pars | is.na(rt_vec))
+    if (any(bad_l)) lds[bad_l] <- NA_real_
+
+    ok_eff   <- ok | (nw & out_of_race)
+    trial_ok <- ok_eff[w] & (colSums(!matrix(ok_eff[nw], nrow = n_acc - 1L)) == 0L)
     ll <- if (n_acc == 2L) {
       lds[w] + lds[nw]
     } else {
@@ -209,7 +211,18 @@ make_mixture_lba <- function(share = character(0), soa = CUE_SEARCH_SOA) {
     res_fast <- .race_ll_unique(dadm$rt,       p_fast, dadm, ok)
     res_late <- .race_ll_unique(dadm$rt - soa, p_late, dadm, ok)
     trial_ok <- res_fast$trial_ok & res_late$trial_ok
-    pi_vec   <- pars[dadm$winner, "pi"]
+
+    n_acc <- length(levels(dadm$R))
+    if (n_acc > 1L && nrow(pars) > 0L && any(trial_ok)) {
+      pi_mat <- matrix(pars[, "pi"], nrow = n_acc)[, trial_ok, drop = FALSE]
+      ref_pi <- rep(pi_mat[1L, ], each = n_acc)
+      if (any(abs(pi_mat - ref_pi) > 1e-12, na.rm = TRUE)) {
+        stop("make_mixture_lba: `pi` varies across accumulators within a trial; `pi_formula` must be trial-level.",
+             call. = FALSE)
+      }
+    }
+
+    pi_vec <- pars[dadm$winner, "pi"]
     mixed    <- .mix_log_sum_exp(res_fast$ll, res_late$ll, pi_vec, trial_ok)
 
     list(
@@ -245,8 +258,15 @@ make_mixture_lba <- function(share = character(0), soa = CUE_SEARCH_SOA) {
   rfun <- function(data, pars) {
     nr       <- length(levels(data$lR))
     n_trials <- nrow(pars) / nr
-    ok       <- if (is.null(attr(pars, "ok"))) rep(TRUE, nrow(pars)) else attr(pars, "ok")
-    ok_trial <- matrix(ok, nrow = nr)[1L, ]
+    out_of_race <- if ("RACE" %in% names(data)) {
+      as.numeric(data$lR) > as.numeric(as.character(data$RACE))
+    } else {
+      logical(nrow(pars))
+    }
+    ok         <- if (is.null(attr(pars, "ok"))) rep(TRUE, nrow(pars)) else attr(pars, "ok")
+    ok_eff     <- ok | out_of_race
+    has_acc1   <- !matrix(out_of_race, nrow = nr)[1L, ]
+    ok_trial   <- has_acc1 & (colSums(!matrix(ok_eff, nrow = nr)) == 0L)
 
     first_idx <- seq.int(1L, nrow(pars), by = nr)
     pi_trial  <- pmin(pmax(pars[first_idx, "pi"], 0), 1)
@@ -269,18 +289,22 @@ make_mixture_lba <- function(share = character(0), soa = CUE_SEARCH_SOA) {
       if (length(fast_tr) > 0L) {
         rows_f <- trial_rows(fast_tr)
         pf     <- .component_pars(pars[rows_f, , drop = FALSE], "fast", share)
-        sim_f  <- emc_rLBA(data$lR[rows_f], pf, posdrift = TRUE, ok = ok[rows_f])
+        oor_f  <- out_of_race[rows_f]
+        if (any(oor_f)) pf[oor_f, ] <- NA_real_
+        sim_f  <- emc_rLBA(data$lR[rows_f], pf, posdrift = TRUE, ok = ok[rows_f] & !oor_f)
         R_chr[fast_tr]  <- as.character(sim_f$R)
         rt_out[fast_tr] <- sim_f$rt
-        comp[fast_tr]   <- "fast"
+        comp[fast_tr]   <- ifelse(is.na(sim_f$R) | !is.finite(sim_f$rt), NA_character_, "fast")
       }
       if (length(late_tr) > 0L) {
         rows_l <- trial_rows(late_tr)
         pl     <- .component_pars(pars[rows_l, , drop = FALSE], "late", share)
-        sim_l  <- emc_rLBA(data$lR[rows_l], pl, posdrift = TRUE, ok = ok[rows_l])
+        oor_l  <- out_of_race[rows_l]
+        if (any(oor_l)) pl[oor_l, ] <- NA_real_
+        sim_l  <- emc_rLBA(data$lR[rows_l], pl, posdrift = TRUE, ok = ok[rows_l] & !oor_l)
         R_chr[late_tr]  <- as.character(sim_l$R)
         rt_out[late_tr] <- sim_l$rt + soa
-        comp[late_tr]   <- "late"
+        comp[late_tr]   <- ifelse(is.na(sim_l$R) | !is.finite(sim_l$rt), NA_character_, "late")
       }
     }
 
