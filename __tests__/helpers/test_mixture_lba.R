@@ -128,6 +128,23 @@ test_that("make_mixture_lba: trial_log_likelihood matches analytical mixture, ze
   # Varying pi across accumulators within a trial fails loudly
   pars_bad_pi <- pars; pars_bad_pi[1, "pi"] <- 0.9
   expect_error(m$trial_log_likelihood(pars_bad_pi, dadm), "varies across accumulators")
+
+  # PSOCK / RDS isolation: unserialized factory works when globalenv() lacks mixture_lba.R helpers
+  mix_fn_rt <- unserialize(serialize(make_mixture_lba(soa = 0.15), NULL))
+  expect_identical(parent.env(parent.env(environment(mix_fn_rt))), baseenv())
+  helper_nms <- c(".mix_col", ".component_pars", ".race_ll_unique", ".mix_log_sum_exp")
+  saved_helpers <- mget(helper_nms, envir = globalenv(), ifnotfound = list(NULL))
+  rm(list = intersect(helper_nms, ls(globalenv(), all.names = TRUE)), envir = globalenv())
+  on.exit({
+    for (nm in names(saved_helpers)) {
+      if (!is.null(saved_helpers[[nm]])) assign(nm, saved_helpers[[nm]], envir = globalenv())
+    }
+  }, add = TRUE)
+  m_isolated <- mix_fn_rt()
+  pars_iso   <- m_isolated$Ttransform(raw_pars, dadm)
+  expect_equal(m_isolated$trial_log_likelihood(pars_iso, dadm),
+               c(expected_ll1, expected_ll2, expected_ll1))
+  expect_equal(m_isolated$trial_fast_prob(pars_iso, dadm)[1], 1)
 })
 
 

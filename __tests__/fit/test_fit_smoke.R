@@ -121,5 +121,93 @@ test_that("smoke C: run_recovery_fit completes end-to-end on the synthetic model
   expect_true(length(outs) >= 2L, label = "recovered model rds saved alongside true_alpha")
 })
 
+
+# =============================================================================
+# Smoke D: end-to-end Mixture-LBA MCMC + post-fit diagnostics
+# Exercises build_mixture_lba_model() (blocked hierarchy with singleton pi block),
+# PSOCK worker serialization under fit_to_convergence() (fresh + resume),
+# extract_group_params(), create_convergence_table(), create_goodness_of_fit_table(),
+# and posterior_mixture_prob() on pre-search (< 0.15 s) and post-search trials.
+# =============================================================================
+
+test_that("smoke D: fit_to_convergence and eval helpers complete end-to-end on a blocked Mixture-LBA model", {
+  source_root("R/eval/helpers/convergence.R")
+  source_root("R/eval/helpers/gof.R")
+  source_root("R/eval/helpers/mixture.R")
+
+  raw_mix <- load_fixture_raw()
+  for (ex in unique(as.character(raw_mix$experiment))) {
+    idx <- which(as.character(raw_mix$experiment) == ex)[1:2]
+    raw_mix$cue_rt[idx] <- c(0.10, 0.13)
+    raw_mix$rt[idx]     <- raw_mix$cue_rt[idx] - CUE_SEARCH_SOA
+  }
+  mix_data <- suppressMessages(filter_data(raw_mix, max_rt = RT_MAX_SEARCH, time_base = "cue"))
+
+  mix_mu <- c(
+    v_fast_CueAtLocSMALL   = 0.3,
+    v_fast_CueAtLocMEDIUM  = 0.6,
+    v_fast_CueAtLocLARGE   = 1.0,
+    v_late_TargetAtLocTRUE = 1.5
+  )
+  mix_sd <- setNames(rep(0.5, length(mix_mu)), names(mix_mu))
+
+  mix_m <- build_mixture_lba_model(
+    data            = mix_data,
+    v_fast_formula  = v_fast ~ CueAtLoc,
+    sv_fast_formula = sv_fast ~ 1,
+    B_fast_formula  = B_fast ~ 1,
+    v_late_formula  = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1,
+    B_late_formula  = B_late ~ 1,
+    pi_formula      = pi ~ 1,
+    hierarchy       = "blocked",
+    extra_mu        = mix_mu,
+    extra_sd        = mix_sd,
+    n_chains        = 2L,
+    functions       = list(CueAtLoc = CueAtLoc, TargetAtLoc = TargetAtLoc)
+  )
+
+  res1 <- fit_to_convergence(
+    mix_m,
+    convergence_criteria = TRIVIAL_CC,
+    max_tries            = 3L,
+    batch_size           = 20L,
+    save_every           = 1L,
+    save_path            = file.path(SMOKE_DIR, "test_mixture_smoke.rds"),
+    log_file             = file.path(SMOKE_DIR, "smoke_mixture_fit.log"),
+    init_stop_criteria   = SMOKE_STOP_CRITERIA
+  )
+  expect_true(res1$converged)
+  expect_true(file.exists(res1$saved_path))
+
+  res2 <- fit_to_convergence(
+    res1$model,
+    convergence_criteria = modifyList(TRIVIAL_CC, list(num_samples = res1$n_samples + 20L)),
+    max_tries            = 3L,
+    batch_size           = 20L,
+    save_path            = file.path(SMOKE_DIR, "test_mixture_smoke_resume.rds"),
+    log_file             = file.path(SMOKE_DIR, "smoke_mixture_resume.log")
+  )
+  expect_true(res2$converged)
+  expect_gte(res2$n_tries, 1L)
+  expect_gt(res2$n_samples, res1$n_samples)
+
+  gp <- extract_group_params(res2$model)
+  expect_equal(nrow(gp$Sigma), length(gp$mu))
+  expect_equal(gp$Sigma["pi", "v_fast"], 0)
+  expect_equal(gp$Sigma["v_fast", "v_late"], 0)
+
+  conv_tbl <- add_convergence_verdict(create_convergence_table(list(mix_smoke = res2$model)))
+  expect_identical(nrow(conv_tbl), 4L)
+
+  gof_tbl <- create_goodness_of_fit_table(list(mix_smoke = res2$model))
+  expect_true(is.finite(gof_tbl$BPIC_conditional))
+  expect_true(is.finite(gof_tbl$BPIC_joint))
+
+  resp <- posterior_mixture_prob(res2$model, max_samples = 10L)
+  expect_equal(nrow(resp), nrow(mix_data))
+  expect_true(all(resp$p_fast_mean[resp$rt < CUE_SEARCH_SOA] == 1))
+})
+
 # The PPC pipeline (former smoke D) runs at L2 on the committed fitted fixture:
 # __tests__/models/test_fitted_fixture.R.
