@@ -141,7 +141,8 @@ validate_mixture_share <- function(share) {
       ll <- lds[w]
     }
 
-    ll[!trial_ok | is.na(ll)] <- -Inf
+    trial_ok <- trial_ok & !is.na(ll)
+    ll[!trial_ok] <- -Inf
     list(ll = ll, trial_ok = trial_ok)
   }
 

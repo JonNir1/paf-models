@@ -565,3 +565,274 @@ test_that("compute_rt_density_table and ppc_rt_label: additive fast/late mixture
   p <- plot_ppc_rt_density(dens, time_base = "cue", group_vars = "experiment")
   expect_identical(p$labels$x, "RT from cue onset (s)")
 })
+
+
+test_that("build_mixture_lba_model: resolves custom list and integer par_groups, shared B/A/t0 formula pairing, and contrast overrides", {
+  sampled <- c("v_fast", "B", "A", "t0", "v_late", "pi")
+  design_rec <- call_recorder(function(...) "mix_design")
+  prior_rec  <- call_recorder(function(...) "mix_prior")
+  emc_rec    <- call_recorder(function(...) "mix_emc")
+  local_mocks(
+    emc_design       = design_rec$fn,
+    emc_sampled_pars = function(d) setNames(rep(0, length(sampled)), sampled),
+    emc_prior        = prior_rec$fn,
+    emc_make_emc     = emc_rec$fn
+  )
+
+  cue_data <- structure(
+    data.frame(
+      rt                = c(0.11, 0.36),
+      cue_size          = factor(c("SMALL", "LARGE"), levels = c("NONE", "SMALL", "MEDIUM", "LARGE"), ordered = TRUE),
+      search_difficulty = factor(c("EASY", "DIFFICULT"), levels = c("EASY", "MIXED", "DIFFICULT"), ordered = TRUE)
+    ),
+    time_base = "cue"
+  )
+
+  # Full-coverage list par_groups (avoids EMC2::make_emc list-conversion bug) + custom contrasts merge
+  build_mixture_lba_model(
+    data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+    v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+    B_formula = B ~ 1, share = c("t0", "A", "B"),
+    par_groups = list(c("v_fast", "B"), c("v_late", "A"), c("t0", "pi")),
+    contrasts  = list(cue_size = stats::contr.sum)
+  )
+  expect_identical(emc_rec$calls()[[1L]]$par_groups, c(1L, 1L, 2L, 3L, 2L, 3L))
+  got_contrasts <- design_rec$calls()[[1L]]$contrasts
+  expect_identical(got_contrasts$cue_size, stats::contr.sum)
+  expect_identical(got_contrasts$search_difficulty, stats::contr.treatment)
+
+  # Partial list par_groups assigns each remaining parameter its own singleton block
+  build_mixture_lba_model(
+    data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+    v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+    B_formula = B ~ 1, share = c("t0", "A", "B"),
+    par_groups = list(c("v_fast", "v_late"))
+  )
+  expect_identical(emc_rec$calls()[[2L]]$par_groups, c(1L, 2L, 3L, 4L, 1L, 5L))
+
+  # Non-contiguous integer vector par_groups is normalised to 1..K in first-appearance order
+  build_mixture_lba_model(
+    data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+    v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+    B_formula = B ~ 1, share = c("t0", "A", "B"),
+    par_groups = c(10L, 10L, 20L, 5L, 20L, 5L)
+  )
+  expect_identical(emc_rec$calls()[[3L]]$par_groups, c(1L, 1L, 2L, 3L, 2L, 3L))
+
+  # Guardrails: par_groups errors
+  for (bad_pg in list(
+    list(pg = list("nope"),                pat = "unknown parameter"),
+    list(pg = list(c("v_fast"), c("v_fast", "B")), pat = "duplicate parameter"),
+    list(pg = c(1L, 2L),                   pat = "integer vector of length 6"),
+    list(pg = c(1L, 1L, NA, 2L, 2L, 3L),   pat = "integer vector of length 6")
+  )) {
+    expect_error(
+      build_mixture_lba_model(
+        data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+        v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+        B_formula = B ~ 1, share = c("t0", "A", "B"), par_groups = bad_pg$pg
+      ),
+      bad_pg$pat
+    )
+  }
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+      B_formula = B ~ 1, share = c("t0", "A", "B"), hierarchy = "standard",
+      par_groups = c(1L, 1L, 2L, 2L, 3L, 3L)
+    ),
+    "hierarchy = 'blocked'"
+  )
+
+  # Guardrails: shared vs unshared formula pairing, wrong formula LHS, non-positive RTs, missing priors
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1, share = "B"
+    ),
+    "`B_formula` is required"
+  )
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1, B_formula = B ~ 1
+    ),
+    "must be listed in `share`"
+  )
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1, B_fast_formula = B_fast ~ 1
+    ),
+    "`B_late_formula` is required"
+  )
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      v_late_formula = v_late ~ 1, sv_late_formula = sv_late ~ 1,
+      B_fast_formula = B ~ 1, B_late_formula = B_late ~ 1
+    ),
+    "LHS 'B_fast'"
+  )
+  expect_error(
+    build_mixture_lba_model(
+      data = structure(data.frame(rt = c(0, 0.3)), time_base = "cue"),
+      v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1
+    ),
+    "non-positive"
+  )
+  local_mocks(emc_sampled_pars = function(d) c(v_fast = 0, v_fast_ghost = 0))
+  expect_error(
+    build_mixture_lba_model(
+      data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1
+    ),
+    "No prior defined for sampled parameter\\(s\\): v_fast_ghost"
+  )
+})
+
+
+test_that("make_mixture_lba: handles exact soa + t0_late boundary, sub-t0_fast clamping, NA/not-ok rows, and single-accumulator edge cases", {
+  local_mocks(emc_dLBA = .mock_dLBA, emc_pLBA = .mock_pLBA)
+  for (bad_soa in list(-0.01, NA_real_, Inf, c(0.1, 0.2), "0.15")) {
+    expect_error(make_mixture_lba(soa = bad_soa), "soa")
+  }
+
+  m <- make_mixture_lba(soa = 0.15)()
+  min_ll <- log(1e-10)
+
+  # Trial 1: sub-t0_fast (0.05 <= 0.06) -> both races 0 density, clamps to min_ll, fast prob falls back to pi.
+  # Trial 2: exact late onset boundary (0.22 == 0.15 + 0.07) -> late density strictly 0, fast prob == 1.
+  # Trial 3: just above late boundary (0.221 > 0.22) -> late density > 0, fast prob < 1.
+  dadm <- .mk_mix_dadm(rts = c(0.05, 0.22, 0.221), winners = c(1L, 1L, 1L))
+  raw <- cbind(
+    v_fast = 2.5, sv_fast = 1, B_fast = 0.8, A_fast = 0.2, t0_fast = 0.06,
+    v_late = 3.0, sv_late = 1, B_late = 0.9, A_late = 0.2, t0_late = 0.07,
+    pi     = rep(0.35, nrow(dadm))
+  )
+  pars <- m$Ttransform(raw, dadm)
+
+  expect_no_warning(lls <- m$trial_log_likelihood(pars, dadm, min_ll = min_ll))
+  expect_equal(lls[1], min_ll)
+  expect_gt(lls[2], min_ll)
+  expect_gt(lls[3], lls[2])
+
+  probs <- m$trial_fast_prob(pars, dadm)
+  expect_equal(probs[1], 0.35)
+  expect_equal(probs[2], 1.0)
+  expect_lt(probs[3], 1.0)
+
+  # pi = 1 ignores -Inf late log-likelihood without 0 * -Inf NaN on pre-search and post-search trials
+  dadm_pi1 <- .mk_mix_dadm(rts = c(0.12, 0.35), winners = c(1L, 1L))
+  pars_pi1 <- pars[1:8, , drop = FALSE]; pars_pi1[, "pi"] <- 1
+  expect_no_warning(lls_pi1 <- m$trial_log_likelihood(pars_pi1, dadm_pi1, min_ll = min_ll))
+  comp_pi1 <- m$component_log_likelihoods(pars_pi1, dadm_pi1)
+  expect_equal(lls_pi1, comp_pi1$ll_fast)
+
+  # NA parameter on active loser, !ok on active loser, NA rt, or NA pi each clamp cleanly to min_ll
+  d1 <- .mk_mix_dadm(rts = 0.35, winners = 1L)
+  p1 <- pars[1:4, , drop = FALSE]
+  p_na_par <- p1; p_na_par[2, "v_late"] <- NA_real_
+  p_bad_ok <- p1; attr(p_bad_ok, "ok") <- c(TRUE, FALSE, TRUE, TRUE)
+  p_na_pi  <- p1; p_na_pi[, "pi"] <- NA_real_
+  d_na_rt  <- .mk_mix_dadm(rts = NA_real_, winners = 1L)
+  for (res in list(
+    m$trial_log_likelihood(p_na_par, d1, min_ll = min_ll),
+    m$trial_log_likelihood(p_bad_ok, d1, min_ll = min_ll),
+    m$trial_log_likelihood(p_na_pi,  d1, min_ll = min_ll),
+    m$trial_log_likelihood(p1,  d_na_rt, min_ll = min_ll)
+  )) {
+    expect_equal(res, min_ll)
+  }
+
+  # Single-accumulator dadm (n_acc == 1) evaluates winner density without loser matrix reshape
+  dadm_1acc <- .mk_mix_dadm(rts = 0.35, winners = 1L, n_acc = 1L)
+  p_1acc <- m$Ttransform(raw[1L, , drop = FALSE], dadm_1acc)
+  pf1 <- cbind(v = 2.5, sv = 1, b = 1.0, A = 0.2, t0 = 0.06)
+  pl1 <- cbind(v = 3.0, sv = 1, b = 1.1, A = 0.2, t0 = 0.07)
+  expect_equal(
+    m$trial_log_likelihood(p_1acc, dadm_1acc),
+    log(0.35 * .mock_dLBA(0.35, pf1) + 0.65 * .mock_dLBA(0.20, pl1))
+  )
+
+  # rfun sets mixture_component = NA when rLBA returns non-finite RTs or RACE = 0 excludes accumulator 1
+  local_mocks(emc_rLBA = function(lR, pars, posdrift = TRUE, ok = TRUE) {
+    data.frame(R = factor(NA, levels = levels(lR)), rt = Inf)
+  })
+  sim_inf <- m$rfun(data.frame(lR = factor(1:4, levels = 1:4)), p1)
+  expect_true(is.na(sim_inf$mixture_component))
+  sim_r0 <- m$rfun(data.frame(lR = factor(1:4, levels = 1:4), RACE = factor(rep(0L, 4))), p1)
+  expect_true(is.na(sim_r0$R) && is.na(sim_r0$rt) && is.na(sim_r0$mixture_component))
+})
+
+
+test_that("posterior_mixture_prob: strides draws per chain across multiple subjects, honours expand, and catches malformed inputs", {
+  source_root("R/eval/helpers/mixture.R")
+  local_mocks(emc_dLBA = .mock_dLBA, emc_pLBA = .mock_pLBA)
+
+  mix_fn    <- make_mixture_lba(soa = 0.15)
+  model_obj <- mix_fn()
+
+  # Subject s1 has 2 unique trials expanded to 3 rows (c(1, 2, 1)); s2 has 2 trials; no experiment column
+  dadm_s1 <- .mk_mix_dadm(rts = c(0.11, 0.42), winners = c(1L, 3L), expand = c(1L, 2L, 1L))
+  dadm_s1$subjects <- factor(rep("s1", nrow(dadm_s1)))
+  dadm_s2 <- .mk_mix_dadm(rts = c(0.40, 0.12), winners = c(3L, 1L), expand = c(1L, 2L))
+  dadm_s2$subjects <- factor(rep("s2", nrow(dadm_s2)))
+
+  make_pars_mat <- function(p_vec, dadm_in, m_obj) {
+    raw <- cbind(
+      v_fast  = rep(c(3.5, 0.4, 0.4, 0.4), nrow(dadm_in) / 4L),
+      sv_fast = 1.0, B_fast = 0.6, A_fast = 0.1, t0_fast = 0.06,
+      v_late  = rep(c(0.3, 0.3, 4.0, 0.3), nrow(dadm_in) / 4L),
+      sv_late = 1.0, B_late = 1.0, A_late = 0.2, t0_late = 0.07,
+      pi      = rep(pnorm(p_vec[["pi"]]), nrow(dadm_in))
+    )
+    m_obj$Ttransform(raw, dadm_in)
+  }
+
+  # 2 chains x 5 draws; max_samples = 4 -> keep_per_chain = 2 -> indices c(1, 5) per chain (rows 1, 5, 6, 10).
+  # Unselected rows (2:4, 7:9) hold extreme qnorm(0.9999) sentinel that would skew p_fast_mean if sampled.
+  c1 <- matrix(c(qnorm(0.20), rep(qnorm(0.9999), 3), qnorm(0.30),
+                 qnorm(0.40), rep(qnorm(0.9999), 3), qnorm(0.50)),
+               nrow = 5L, ncol = 2L, dimnames = list(NULL, c("s1", "s2")))
+  c2 <- c1
+  local_mocks(
+    .emc2_pars_matrix_fn = function() make_pars_mat,
+    emc_get_pars         = function(model, selection, ...) list(pi = list(c1, c2))
+  )
+
+  fitted_two <- list(
+    list(model = mix_fn, data = list(s1 = dadm_s1, s2 = dadm_s2)),
+    list(model = mix_fn, data = list(s1 = dadm_s1, s2 = dadm_s2))
+  )
+  out <- posterior_mixture_prob(fitted_two, max_samples = 4L)
+  expect_identical(out$subjects, c("s1", "s1", "s1", "s2", "s2"))
+  expect_identical(out$trial_idx, c(1L, 2L, 3L, 1L, 2L))
+  expect_false("experiment" %in% names(out))
+  expect_equal(out$p_fast_mean[c(1, 3, 5)], c(1, 1, 1))   # pre-search trials
+  expect_equal(out$p_fast_mean[1], out$p_fast_mean[3])    # expanded duplicate matches
+  expect_lt(out$p_fast_mean[2], 0.15)                     # sentinel 0.9999 rows were skipped
+  expect_lt(out$p_fast_mean[4], 0.25)
+
+  # Error guardrails: invalid model, unequal chain lengths, subject mismatch, worker try-error
+  expect_error(posterior_mixture_prob(list()), "not a valid EMC2 model")
+  local_mocks(emc_get_pars = function(...) list(pi = list(c1, c2[1:3, , drop = FALSE])))
+  expect_error(posterior_mixture_prob(fitted_two, max_samples = 4L), "equal numbers of samples")
+
+  bad_subj <- c1; colnames(bad_subj) <- c("s1", "s99")
+  local_mocks(emc_get_pars = function(...) list(pi = list(bad_subj, bad_subj)))
+  expect_error(posterior_mixture_prob(fitted_two, max_samples = 4L), "Subject names")
+
+  local_mocks(
+    emc_get_pars         = function(...) list(pi = list(c1, c2)),
+    .emc2_pars_matrix_fn = function() function(p_vec, dadm_in, m_obj) {
+      if (identical(as.character(dadm_in$subjects[1L]), "s2")) stop("boom_s2")
+      make_pars_mat(p_vec, dadm_in, m_obj)
+    }
+  )
+  expect_error(posterior_mixture_prob(fitted_two, max_samples = 4L, cores = 2L), "boom_s2")
+})
