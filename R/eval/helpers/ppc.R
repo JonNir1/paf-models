@@ -315,11 +315,12 @@ compute_rt_density_table <- function(ppc_list, obs_data, model_name,
                                      bin_width = 0.025, breaks = NULL,
                                      group_vars = "experiment") {
   if (is.null(breaks)) {
-    all_rts <- c(obs_data$rt, unlist(lapply(ppc_list, function(d) d$rt), use.names = FALSE))
-    all_rts <- all_rts[is.finite(all_rts)]
-    if (length(all_rts) == 0L) return(data.frame())
-    lo <- floor(min(all_rts) / bin_width) * bin_width
-    hi <- ceiling(max(all_rts) / bin_width) * bin_width
+    # Derive histogram range from observed RTs so untruncated right-tail LBA outliers
+    # (e.g. 50-10,000 s when all 4 drifts draw near 0) cannot explode bin counts or squash plots.
+    obs_rts <- obs_data$rt[is.finite(obs_data$rt)]
+    if (length(obs_rts) == 0L) return(data.frame())
+    lo <- floor(min(obs_rts) / bin_width) * bin_width
+    hi <- ceiling(max(obs_rts) / bin_width) * bin_width
     if (hi <= lo) hi <- lo + bin_width
     breaks <- seq(lo, hi, by = bin_width)
   } else {
@@ -348,7 +349,7 @@ compute_rt_density_table <- function(ppc_list, obs_data, model_name,
   rows <- lapply(seq_len(nrow(conditions)), function(r) {
     cond    <- conditions[r, , drop = FALSE]
     obs_sel <- if (use_groups) .in_cell(obs_data, cond, group_vars) else rep(TRUE, nrow(obs_data))
-    n_obs   <- sum(obs_sel)
+    n_obs   <- sum(obs_sel & is.finite(obs_data$rt))
     if (n_obs == 0L) return(NULL)
 
     obs_tot_dens <- bin_counts(obs_data$rt[obs_sel]) / (n_obs * widths)
@@ -356,7 +357,7 @@ compute_rt_density_table <- function(ppc_list, obs_data, model_name,
     comp_dfs <- lapply(components, function(comp_name) {
       draw_mat <- vapply(ppc_list, function(d) {
         sim_sel <- if (use_groups) .in_cell(d, cond, group_vars) else rep(TRUE, nrow(d))
-        n_cell  <- sum(sim_sel)
+        n_cell  <- sum(sim_sel & is.finite(d$rt))
         if (n_cell == 0L) return(rep(NA_real_, n_bins))
         sub_sel <- if (comp_name == "total") {
           sim_sel

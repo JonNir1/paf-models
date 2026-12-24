@@ -34,13 +34,21 @@ source_root("R/eval/helpers/ppc.R")      # compute_* + plot_ppc_*
 source_root("R/eval/helpers/plot.R")     # save_ggplot_png
 source_root("R/helpers/data.R")          # load_model_data, model_data_args
 
-if (!dir.exists(PPC_EVAL_DIR)) dir.create(PPC_EVAL_DIR, recursive = TRUE)
-
 # Active set = every fitted model. A model without a PPC .rds is an error unless
 # ALLOW_PARTIAL_PPC <- TRUE is set before sourcing (then it is skipped).
 if (!exists("MODEL_NAMES")) MODEL_NAMES <- discover_model_names()   # pre-settable (e.g. a subset)
 check_model_names(MODEL_NAMES)
 if (!exists("ALLOW_PARTIAL_PPC")) ALLOW_PARTIAL_PPC <- FALSE
+
+# Fail fast before loading .rds draws or writing any files if MODEL_NAMES mixes clocks.
+declared_tbs <- vapply(MODEL_NAMES, function(mn) {
+  script <- find_model_script(mn, MODEL_SCRIPT_DIR)
+  args   <- model_data_args(script)
+  if (is.null(args$time_base)) "search" else args$time_base
+}, character(1))
+ppc_rt_label(declared_tbs)
+
+if (!dir.exists(PPC_EVAL_DIR)) dir.create(PPC_EVAL_DIR, recursive = TRUE)
 
 
 # =============================================================================

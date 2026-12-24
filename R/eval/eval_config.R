@@ -72,7 +72,8 @@ if (!exists("MODEL_SCRIPT_DIR")) MODEL_SCRIPT_DIR <- file.path(CODE_DIR, "fit")
 
 
 # --- Step 4: PPC config ---
-PPC_EVAL_DIR <- file.path(EVAL_DIR, "ppc")
+# Pre-settable output dir so subsetting MODEL_NAMES by time_base never clobbers the other clock's outputs.
+if (!exists("PPC_EVAL_DIR")) PPC_EVAL_DIR <- file.path(EVAL_DIR, "ppc")
 PPC_N_DRAWS  <- 500L    # posterior predictive draws per model
 PPC_KS_ALPHA <- 0.05    # FDR-adjusted significance threshold for the per-subject KS test
 PPC_MODELS_DIR <- file.path(MODELS_DIR, "fit_ppc")  # where fit_ppc_cloud.R writes .rds files

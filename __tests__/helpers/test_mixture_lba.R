@@ -106,6 +106,28 @@ test_that("make_mixture_lba: trial_log_likelihood matches analytical mixture, ze
   min_ll <- log(1e-10)
   expect_no_warning(ll_z <- m$trial_log_likelihood(pars_zero, dadm, min_ll = min_ll))
   expect_equal(ll_z, c(min_ll, log(L2_late), min_ll))
+
+  # Uncompressed dadm (attr(dadm, "expand") == NULL) and extreme negative log-densities (-900) without underflow
+  dadm_uncomp <- dadm; attr(dadm_uncomp, "expand") <- NULL
+  expect_equal(m$trial_log_likelihood(pars, dadm_uncomp), c(expected_ll1, expected_ll2))
+  lse <- .mix_log_sum_exp(-900, -902, 0.30, TRUE)
+  expect_equal(lse$ll_mix, -900 + log(0.30 + 0.70 * exp(-2)))
+
+  # Variable-accumulator RACE = 3 on a 4-accumulator dadm: out-of-race lR = 4 contributes log(1) = 0, not min_ll
+  dadm_race3 <- .mk_mix_dadm(rts = 0.40, winners = 1L, expand = 1L)
+  dadm_race3$RACE <- factor(rep(3L, 4))
+  pars_r3 <- pars[5:8, , drop = FALSE]
+  attr(pars_r3, "ok") <- c(TRUE, TRUE, TRUE, FALSE)   # out-of-race lR = 4 out-of-bounds must not invalidate trial
+  L_r3 <- function(rt_val, pm) {
+    .mock_dLBA(rt_val, pm[1, , drop = FALSE]) *
+      prod(1 - .mock_pLBA(rep(rt_val, 2), pm[2:3, , drop = FALSE]))
+  }
+  exp_r3 <- log(0.30 * L_r3(0.40, p_fast[5:8, ]) + 0.70 * L_r3(0.40 - 0.15, p_late[5:8, ]))
+  expect_equal(m$trial_log_likelihood(pars_r3, dadm_race3), exp_r3)
+
+  # Varying pi across accumulators within a trial fails loudly
+  pars_bad_pi <- pars; pars_bad_pi[1, "pi"] <- 0.9
+  expect_error(m$trial_log_likelihood(pars_bad_pi, dadm), "varies across accumulators")
 })
 
 
@@ -180,6 +202,29 @@ test_that("make_mixture_lba()$rfun: mixes fast (t = 0) and late (t = soa + rLBA)
   expect_true(all(abs(sim$rt[!fast_mask] - 0.37) < 1e-12 & as.character(sim$R[!fast_mask]) == "4"))
   expect_gt(mean(fast_mask), 0.15)
   expect_lt(mean(fast_mask), 0.35)
+
+  # Bound violation on accumulator 2 (not just accumulator 1) invalidates the trial: R, rt, and mixture_component all NA
+  d1 <- data.frame(lR = factor(1:4, levels = 1:4))
+  p1 <- pars[1:4, , drop = FALSE]
+  attr(p1, "ok") <- c(TRUE, FALSE, TRUE, TRUE)
+  sim_bad <- m$rfun(d1, p1)
+  expect_true(is.na(sim_bad$R) && is.na(sim_bad$rt) && is.na(sim_bad$mixture_component))
+
+  # Variable-accumulator RACE = 3 masks out-of-race lR = 4 (`ok[4] == FALSE` and `pars[4, ] == NA`)
+  seen_ok   <- NULL
+  seen_na4  <- NULL
+  local_mocks(emc_rLBA = function(lR, pars, posdrift = TRUE, ok = rep(TRUE, length(lR))) {
+    seen_ok  <<- ok
+    seen_na4 <<- all(is.na(pars[4, ]))
+    data.frame(R = factor("2", levels = levels(lR)), rt = 0.11)
+  })
+  d_r3 <- data.frame(lR = factor(1:4, levels = 1:4), RACE = factor(rep(3L, 4)))
+  p_r3 <- pars[1:4, , drop = FALSE]; p_r3[, "pi"] <- 1
+  attr(p_r3, "ok") <- c(TRUE, TRUE, TRUE, FALSE)
+  sim_r3 <- m$rfun(d_r3, p_r3)
+  expect_identical(seen_ok, c(TRUE, TRUE, TRUE, FALSE))
+  expect_true(seen_na4)
+  expect_identical(as.character(sim_r3$mixture_component), "fast")
 })
 
 
@@ -240,26 +285,63 @@ test_that("build_mixture_lba_model: enforces trial-level pi_formula and cue cloc
   )
   expect_null(emc_rec$calls()[[2L]]$par_groups)
 
-  # Guardrails: accumulator-level pi_formula, search-locked data, negative rt, mismatched share args
-  for (bad_pi in list(pi ~ CueAtLoc, pi ~ lR, pi ~ PrevTargetAtLoc + cue_size)) {
+  # Guardrails: accumulator-level pi_formula (including transitive custom wrappers), missing/search time_base,
+  # rt != cue_rt mismatch, simulated mixture_component stripping, and mismatched share args
+  IndirectWrapper <- function(df) TargetAtLoc(df)
+  custom_fns <- c(LBA_FUNCTIONS, list(IndirectWrapper = IndirectWrapper))
+  for (bad_pi in list(pi ~ CueAtLoc, pi ~ lR, pi ~ PrevTargetAtLoc + cue_size, pi ~ IndirectWrapper)) {
     expect_error(
       build_mixture_lba_model(
         data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
         B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
-        sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1, pi_formula = bad_pi
+        sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1,
+        pi_formula = bad_pi, functions = custom_fns
       ),
       "trial-level"
     )
   }
-  search_data <- structure(data.frame(rt = c(0.10, 0.35)), time_base = "search")
+
+  # Rejects both explicit "search" and missing NULL time_base, plus rt != cue_rt
+  for (bad_df in list(
+    structure(data.frame(rt = c(0.10, 0.35)), time_base = "search"),
+    data.frame(rt = c(0.10, 0.35)),
+    structure(data.frame(rt = c(0.10, 0.20), cue_rt = c(0.25, 0.35)), time_base = "cue")
+  )) {
+    expect_error(
+      build_mixture_lba_model(
+        data = bad_df, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+        B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
+        sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1
+      ),
+      "time_base|cue_rt"
+    )
+  }
+
+  # Simulated `mixture_component` is stripped before emc_design / emc_make_emc, and forbidden in formulas
+  sim_with_comp <- structure(
+    data.frame(rt = c(0.10, 0.35), mixture_component = factor(c("fast", "late"))),
+    time_base = "cue"
+  )
+  build_mixture_lba_model(
+    data = sim_with_comp, v_fast_formula = v_fast ~ CueAtLoc, sv_fast_formula = sv_fast ~ 1,
+    B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ TargetAtLoc,
+    sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1,
+    pi_formula = pi ~ cue_size, share = c("t0", "A"),
+    extra_mu = eff_mu, extra_sd = eff_sd
+  )
+  expect_false("mixture_component" %in% names(design_rec$calls()[[3L]]$data))
+  expect_false("mixture_component" %in% names(emc_rec$calls()[[3L]][[1L]]))
+  expect_equal(emc_rec$calls()[[3L]]$rt_resolution, 0.001)
   expect_error(
     build_mixture_lba_model(
-      data = search_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
+      data = sim_with_comp, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
       B_fast_formula = B_fast ~ 1, v_late_formula = v_late ~ 1,
-      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1
+      sv_late_formula = sv_late ~ 1, B_late_formula = B_late ~ 1,
+      pi_formula = pi ~ mixture_component
     ),
-    "time_base = 'search'"
+    "mixture_component"
   )
+
   expect_error(
     build_mixture_lba_model(
       data = cue_data, v_fast_formula = v_fast ~ 1, sv_fast_formula = sv_fast ~ 1,
@@ -302,6 +384,33 @@ test_that("extract_group_params and sync_cue_rt: reconstruct block-diagonal Sigm
   # Missing a within-block correlation still fails loudly
   bad_fit <- list(list(par_group = c(1L, 1L, 2L, 2L)))
   expect_error(extract_group_params(bad_fit), "missing within-block pairs: pi.v_late")
+
+  # All-singleton par_group (0 correlations) skips emc_get_pars("correlation") and emc_check("correlation")
+  source_root("R/eval/helpers/convergence.R")
+  local_mocks(
+    emc_get_pars = function(model, selection, ...) {
+      if (selection == "correlation") stop("correlation must not be queried when all blocks are singletons")
+      switch(selection, mu = as_chains(mu_m, pars), sigma2 = as_chains(var_m, pars))
+    },
+    emc_check = function(model, selection, ...) {
+      if ("correlation" %in% selection) stop("correlation must not be checked when all blocks are singletons")
+      blk <- matrix(c(1.01, 600), nrow = 2, ncol = 4, dimnames = list(c("Rhat", "ESS"), pars))
+      list(mu = blk, sigma2 = blk, alpha = list(s1 = blk))
+    }
+  )
+  diag_fit <- list(list(par_group = 1:4))
+  gp_diag  <- extract_group_params(diag_fit)
+  expect_equal(gp_diag$Sigma, structure(diag(c(1, 4, 9, 1)), dimnames = list(pars, pars)))
+
+  conv_tbl <- add_convergence_verdict(create_convergence_table(list(m_diag = diag_fit)))
+  cor_row  <- conv_tbl[conv_tbl$group == "correlation", ]
+  expect_equal(cor_row$n_params, 0)
+  expect_identical(cor_row$verdict, "descriptive")
+  expect_false(is.nan(cor_row$p_rhat_gt_1.1))
+
+  sum_diag <- run_summary_diagnostics(diag_fit, default_convergence_criteria("standard"))
+  expect_false(is.null(sum_diag))
+  expect_equal(sum_diag$groups$mu$max_rhat, 1.01)
 
   # sync_cue_rt: cue-locked models set cue_rt == rt (no +0.15 double shift); search-locked adds +0.15
   sim_cue <- structure(data.frame(subjects = c("s1", "s2"), rt = c(0.11, 0.38), cue_rt = c(9, 9)),
@@ -389,6 +498,13 @@ test_that("compute_rt_density_table and ppc_rt_label: additive fast/late mixture
   expect_identical(ppc_rt_label(c("cue", "cue")), "RT from cue onset (s)")
   expect_error(ppc_rt_label(c("search", "cue")), "different time_base clocks")
 
+  # PPC_EVAL_DIR is pre-settable in eval_config.R
+  custom_ppc_dir <- file.path(tempdir(), "custom_ppc_eval")
+  cfg_env <- new.env(parent = globalenv())
+  cfg_env$PPC_EVAL_DIR <- custom_ppc_dir
+  sys.source(file.path(ROOT, "R", "eval", "eval_config.R"), envir = cfg_env)
+  expect_identical(cfg_env$PPC_EVAL_DIR, custom_ppc_dir)
+
   obs <- data.frame(
     experiment = rep(c("exp_1", "exp_2"), each = 10L),
     rt         = c(rep(0.16, 4), rep(0.36, 6), rep(0.17, 5), rep(0.38, 5)),
@@ -416,6 +532,17 @@ test_that("compute_rt_density_table and ppc_rt_label: additive fast/late mixture
     expect_true(all(is.na(fst$obs_density) & is.na(lat$obs_density)))
     expect_equal(fst$pred_median + lat$pred_median, tot$pred_median)
   }
+
+  # Default breaks = NULL stays bounded to obs_data$rt even when a simulated draw has a 250 s right-tail outlier
+  outlier_draws <- draws
+  outlier_draws[[1L]]$rt[1L] <- 250.0
+  outlier_draws[[2L]]$rt[2L] <- NA_real_
+  dens_auto <- compute_rt_density_table(outlier_draws, obs, "mix_m", bin_width = 0.025, breaks = NULL)
+  expect_lte(max(dens_auto$bin_hi), 0.45)
+  expect_lt(nrow(dens_auto), 200L)
+  # Draw 1 had 1/10 exp_1 trials at 250 s (outside [0.15, 0.40]), so in-window integral for draw 1 is 0.9
+  tot_e1 <- dens_auto[dens_auto$experiment == "exp_1" & dens_auto$component == "total", ]
+  expect_equal(sum(tot_e1$obs_density * 0.025), 1.0)
 
   skip_if_not_installed("ggplot2")
   p <- plot_ppc_rt_density(dens, time_base = "cue", group_vars = "experiment")
